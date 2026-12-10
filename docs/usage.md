@@ -17,6 +17,7 @@ st repro SEED:CAP:NAME    # 失敗時に表示されたケースを再現
 st try                    # 手で書いた in.txt で main と愚直解を走らせて判定する
 st make max -n 5 -o cases/  # 入力ファイルだけ書き出す
 st bench max --tl 2       # 最大ケースで main の実行時間と最大メモリを測る（TLE なら終了コード 1）
+st classify               # 小さい入力を愚直解の出力（答え）で分けて一覧にする（docs/classify.md）
 st last --to-in    # 直前の失敗を表示して in.txt にコピー
 st restore         # 退避した手書きの in.txt を戻す
 st clean           # 保存した失敗を消す
@@ -29,6 +30,7 @@ st clean           # 保存した失敗を消す
 | `st try` | 手で書いた入力で main と愚直解を走らせて判定する |
 | `st make` | 入力ファイルだけ書き出す |
 | `st bench` | 生成した入力で main の実行時間と最大メモリを測る |
+| `st classify` | 小さい入力を愚直解の出力（答え）で分けて一覧にする |
 | `st last` | 直前の失敗を表示する |
 | `st restore` | 退避した手書きの in.txt を戻す |
 | `st clean` | `.stress/` の失敗ケースを消す |
@@ -306,6 +308,16 @@ st bench [NAME ...] [-n N] [--seed S] [--cap C] [--tl SEC] [--main SRC]
 - TLE、RE、OLE が 1 つでもあれば終了コード 1、なければ一番遅かった時間と最大のメモリ使用量を出して 0。
 - 使った入力は `.stress/bench/` に残る（次の `st bench` で消える）。
 
+## st classify
+
+```bash
+st classify [NAME ...] [-n N] [--seed S] [--max-cap C] [--prog guchoku|main] [--label raw|nonzero|sign|PROG]
+```
+
+小さい入力をたくさん作り、愚直解（`--prog main` なら main）の出力で分けて `.stress/classify/<ラベル>.txt` に書き出す。ゲーム問題などで、小さい入力ごとの答えを並べて規則を探すためのもの。ターミナルにはラベルごとの件数と、小さい順に数件の例を出す。同じ入力は 1 回だけ数える。cap は `st run` と同じく 1 から増え、`--max-cap`（既定 5）で止まる。
+
+分け方、ファイルの形、自作のラベルのプログラムの書き方、失敗したときの動きは [st classify](classify.md) にまとめた。
+
 ## st last
 
 直前に保存した失敗（`.stress/last`）を、走らせたときと同じ形で表示する。
@@ -392,7 +404,7 @@ OK  1000 cases  max main 3ms / guchoku 40ms  2.1s  base_seed=...
 
 ## st clean
 
-`.stress/` の fail、run、last、bench、make と、`/dev/shm` に置いた作業場所を消す。
+`.stress/` の fail、run、last、bench、make、classify と、`/dev/shm` に置いた作業場所を消す。
 
 | オプション | 内容 |
 | --- | --- |
@@ -445,6 +457,7 @@ main、愚直解、gen、checker、interactor を並列にビルドする。フ�
 | `last` | 直前の失敗へのシンボリックリンク |
 | `run/` | 今走らせているケースの作業場所。`/dev/shm` が使えればそこへのシンボリックリンク（下を参照）。`-j` が 2 以上なら `run/1/`、`run/2/`、... に分ける |
 | `bench/` | `st bench` で使った入力 |
+| `classify/` | `st classify` が書いたラベルごとの入力の一覧（次の `st classify` で作り直す） |
 | `bin/` | ビルド済みのバイナリと依存ファイル |
 | `in.txt.bak` | 退避した手書きの in.txt（`st restore` で戻す） |
 | `in.txt.sha1` | st が最後に書き出した in.txt の SHA-1 |
@@ -474,6 +487,6 @@ st が問題のディレクトリの in.txt を書くのは、失敗したとき
 | コード | 意味 |
 | --- | --- |
 | 0 | 全部 OK（`st repro` では再現しなかった、`st try` では判定なしも含む） |
-| 1 | 失敗を見つけた（`st bench` では TLE、RE、OLE があった） |
-| 2 | ビルドや引数のエラー、GEN_FAIL、CHECKER_FAIL、INTERACTOR_FAIL |
+| 1 | 失敗を見つけた（`st bench` では TLE、RE、OLE があった。`st classify` では分類に使うプログラムが TLE、RE、OLE になった） |
+| 2 | ビルドや引数のエラー、GEN_FAIL、CHECKER_FAIL、INTERACTOR_FAIL、LABEL_FAIL（`st classify`） |
 | 130 | Ctrl+C で止めた（走っていた main なども止める。縮小中の Ctrl+C は 1） |

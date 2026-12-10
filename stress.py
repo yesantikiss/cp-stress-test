@@ -2077,6 +2077,288 @@ def cmd_bench(opt: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ---------------------------------------------------------------- st classify
+
+
+CLASSIFY_BUILTIN = ("raw", "nonzero", "sign")
+CLASSIFY_ORDER = {"nonzero": ["zero", "nonzero"], "sign": ["negative", "zero", "positive"]}
+LABEL_NAME_MAX = 60  # ファイル名に使うラベルの長さの上限（超えたら切ってハッシュを付ける）
+
+
+class ClassifyError(Exception):
+    """分類に使う側（ラベルのプログラム、数として読めない出力）の失敗。終了コード 2。"""
+
+
+def normalize_output(data: bytes) -> str:
+    """出力の文字列を、行末の空白と前後の空行だけ落として返す（行の並びはそのまま）。"""
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return "\n".join(line.rstrip() for line in text.split("\n")).strip("\n")
+
+
+def parse_number(text: str) -> int | float | None:
+    toks = text.split()
+    if len(toks) != 1:
+        return None
+    try:
+        return int(toks[0])
+    except ValueError:
+        pass
+    try:
+        x = float(toks[0])
+    except ValueError:
+        return None
+    return None if math.isnan(x) else x
+
+
+def builtin_label(mode: str, out: bytes) -> str:
+    text = normalize_output(out)
+    if mode == "raw":
+        return text
+    x = parse_number(text)
+    if x is None:
+        raise ClassifyError(f"--label {mode}: 出力が 1 つの数として読めない: {text[:80]!r}")
+    if mode == "nonzero":
+        return "zero" if x == 0 else "nonzero"
+    return "negative" if x < 0 else "zero" if x == 0 else "positive"
+
+
+def show_label(label: str) -> str:
+    """ターミナルとファイルの見出しに出す 1 行の形。"""
+    if label == "":
+        return "(empty)"
+    return label.replace("\\", "\\\\").replace("\n", "\\n")
+
+
+def label_filenames(labels: list[str]) -> dict[str, str]:
+    """ラベル -> .stress/classify/ の中のファイル名。使えない文字は _ にし、変えたときや長いときはハッシュを付ける。"""
+    names: dict[str, str] = {}
+    for label in labels:
+        base = re.sub(r"[\s/\\\x00-\x1f\x7f]+", "_", label) or "_empty"
+        if base.startswith("."):
+            base = "_" + base
+        if base != label or len(base) > LABEL_NAME_MAX:
+            h = hashlib.sha1(label.encode()).hexdigest()[:8]
+            base = f"{base[:LABEL_NAME_MAX]}-{h}"
+        names[label] = base + ".txt"
+    # 大文字と小文字だけが違うラベル（Windows 側から見るとき）や、ハッシュ付きの名前とぶつかったときもハッシュを付ける
+    seen: dict[str, int] = {}
+    for n in names.values():
+        seen[n.lower()] = seen.get(n.lower(), 0) + 1
+    for label, n in names.items():
+        if seen[n.lower()] > 1:
+            names[label] = f"{n[:-4]}-{hashlib.sha1(label.encode()).hexdigest()[:8]}.txt"
+    return names
+
+
+def sort_labels(labels: list[str], mode: str) -> list[str]:
+    if mode in CLASSIFY_ORDER:
+        order = CLASSIFY_ORDER[mode]
+        return sorted(labels, key=order.index)
+    nums = {lb: parse_number(lb) for lb in labels}
+    if labels and all(nums[lb] is not None and "\n" not in lb for lb in labels):
+        return sorted(labels, key=lambda lb: (nums[lb], lb))
+    return sorted(labels)
+
+
+def input_preview(data: bytes, width: int = 100) -> str:
+    """入力を 1 行にして見せる（行の区切りは " | "）。"""
+    text = data.decode("utf-8", errors="replace").rstrip("\n").replace("\r", "")
+    line = " | ".join(text.split("\n"))
+    return line if len(line) <= width else line[: width - 3] + "..."
+
+
+class Classified:
+    """ラベルごとに (入力, ケース) を集める。同じ入力は 1 回だけ。"""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.groups: dict[str, list[tuple[bytes, Case]]] = {}
+        self.seen: set[bytes] = set()
+        self.dups = 0
+
+    def add(self, label: str, data: bytes, case: Case) -> None:
+        self.groups.setdefault(label, []).append((data, case))
+
+    @property
+    def total(self) -> int:
+        return sum(len(v) for v in self.groups.values())
+
+    def write(self, outdir: Path) -> dict[str, str]:
+        """outdir を作り直して、ラベルごとのファイルを書く。ラベル -> ファイル名を返す。"""
+        if outdir.exists():
+            shutil.rmtree(outdir)
+        outdir.mkdir(parents=True)
+        names = label_filenames(list(self.groups))
+        for label, items in self.groups.items():
+            items.sort(key=lambda it: (len(it[0]), it[0]))
+            parts = [f"# {show_label(label)} {len(items)}\n"]
+            for data, case in items:
+                body = data.decode("utf-8", errors="replace")
+                if body and not body.endswith("\n"):
+                    body += "\n"
+                parts.append(f"## {case.id}\n{body}")
+            (outdir / names[label]).write_text("\n".join(parts))
+        return names
+
+    def report(self, outdir: Path, workdir: Path, examples: int) -> None:
+        names = self.write(outdir)
+        try:
+            rel = outdir.relative_to(workdir)
+        except ValueError:
+            rel = outdir
+        labels = sort_labels(list(self.groups), self.mode)
+        width = min(max((len(show_label(lb)) for lb in labels), default=0), 30)
+        total = self.total
+        for label in labels:
+            items = self.groups[label]
+            Out.log(f"{show_label(label):<{width}}  {len(items):>5} ({_fmt_pct(len(items), total)})  "
+                    + Out.dim(f"{rel}/{names[label]}"))
+            for data, case in items[:examples]:
+                Out.log(f"    {input_preview(data)}" + Out.dim(f"  case={case.id}"))
+
+
+def run_label_program(exe: Path, d: Path, out: Path, tl: float) -> str:
+    """ラベルのプログラムを ./label in.txt out.txt（標準入力は出力）で動かし、最初の行を返す。"""
+    r = run(exe, out, d / "stdout_label.txt", d / "stderr_label.txt", tl, d, [str(d / "in.txt"), str(out)])
+    msg = (d / "stderr_label.txt").read_text(errors="replace").strip()
+    if r.status == "TLE":
+        raise ClassifyError(f"label program exceeded {tl}s {msg}".strip())
+    if r.status != "OK":
+        raise ClassifyError(f"label program: {describe_code(r.code)} {msg}".strip())
+    text = (d / "stdout_label.txt").read_text(errors="replace").replace("\r", "")
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if not lines:
+        raise ClassifyError("label program printed nothing (ラベルを 1 行出す)")
+    return lines[0]
+
+
+def find_label_program(workdir: Path, spec: str) -> tuple[Path, bool]:
+    """--label の値からプログラムを探す。(パス, C++ のソースか)。"""
+    p = workdir / spec
+    if p.suffix in CXX_SUFFIXES:
+        if not p.is_file():
+            die(f"label program not found: {spec}")
+        return p, True
+    # ./label と label.cpp が両方あれば、ソースの方を使う（./label は古いビルドのことがある）
+    for suf in (".cpp", ".cc"):
+        if (q := p.with_name(p.name + suf)).is_file():
+            return q, True
+    if p.is_file() and os.access(p, os.X_OK):
+        return p, False
+    if p.is_file():
+        die(f"label program is not executable: {spec}（chmod +x するか、.cpp を渡す）")
+    die(f"--label: {spec} は raw / nonzero / sign でも、プログラムのファイルでもない")
+
+
+def cmd_classify(opt: argparse.Namespace) -> int:
+    workdir = Path.cwd()
+    if opt.examples < 0:
+        die("--examples must be >= 0")
+    mode = opt.label if opt.label in CLASSIFY_BUILTIN else "program"
+    label_src = None
+    if mode == "program":
+        label_src, is_cxx = find_label_program(workdir, opt.label)
+    use_main = opt.prog == "main"
+    # prepare() が見る判定の設定（愚直解か main の片方だけを使う）
+    opt.checker = opt.interactor = None
+    opt.ref = False
+    progs, _ = prepare(opt, workdir, {"main"} if use_main else {"judge"})
+    label_exe = None
+    if label_src is not None:
+        if is_cxx:
+            cfg = BuildConfig(workdir, extra=shlex.split(opt.cxxflags) if opt.cxxflags else [], leftover=False)
+            try:
+                label_exe = build(cfg, label_src, "label", use_pch=False)
+            except BuildError:
+                return EXIT_ERROR
+        else:
+            label_exe = label_src
+    exe = progs.main if use_main else progs.ref
+    who, tl = ("main", opt.tl) if use_main else ("guchoku", opt.ref_tl)
+    gens = select_gens(progs, opt.names, big=False)
+    base = opt.seed if opt.seed is not None else int.from_bytes(os.urandom(8), "little")
+    # st run と同じ並び（同じ --seed なら同じケース）。cap は 1 から 10 ケースごとに増え、--max-cap で止まる
+    cases = list(CaseStream(gens, set(), None, opt.iters, base, opt.max_cap, math.inf))
+    Out.log(Out.dim(f"prog={who} label={opt.label} gens={','.join(gens)} max_cap={opt.max_cap} n={opt.iters}"
+                    f" base_seed={base}"))
+
+    d = work_root(workdir)
+    outdir = workdir / ".stress" / "classify"
+    res = Classified(mode)
+    leftover = LeftoverStats()
+    start = last_status = time.monotonic()
+    slowest = 0.0
+
+    def finish_partial() -> None:
+        if res.groups:
+            Out.log(Out.yellow("---- classified so far ----") + Out.dim(f"  {res.total} distinct inputs"))
+            res.report(outdir, workdir, opt.examples)
+        else:
+            if outdir.exists():
+                shutil.rmtree(outdir)
+            Out.log(Out.dim("（まだ分類したケースはない）"))
+
+    for k, case in enumerate(cases):
+        now = time.monotonic()
+        if now - last_status > 0.1:
+            Out.status(f"[{k}/{len(cases)}] {res.total} distinct  max {fmt_ms(slowest)}  {now - start:.1f}s")
+            last_status = now
+        fresh_dir(d)
+        if (bad := generate(progs, case, d, opt)) is not None:
+            Out.clear_status()
+            Out.log(Out.red(bad.kind) + f"  {bad.detail}")
+            Out.log(Out.dim(f"case={case.id}"))
+            return EXIT_ERROR
+        data = (d / "in.txt").read_bytes()
+        if data in res.seen:
+            res.dups += 1
+            continue
+        res.seen.add(data)
+        out = d / "out_ref.txt" if not use_main else d / "out_main.txt"
+        err = d / ("stderr_ref.txt" if not use_main else "stderr_main.txt")
+        r = run(exe, d / "in.txt", out, err, tl, d, output_mb=opt.output_limit)
+        if r.status != "OK":
+            Out.clear_status()
+            what = {"TLE": f"{who} exceeded {tl}s", "OLE": f"{who} output exceeded {opt.output_limit:g} MB"}.get(
+                r.status, f"{who}: {describe_code(r.code)}")
+            kind = r.status if use_main else "REF_" + r.status
+            Out.log(Out.red(kind) + f"  {what}")
+            Out.log(Out.dim(f"case={case.id}  ->  st repro {case.id}" + judge_flags(opt)))
+            Out.log(Out.yellow("---- input ----"))
+            Out.log(head(d / "in.txt"))
+            if err.stat().st_size:
+                Out.log(Out.yellow(f"---- {err.name} ----"))
+                Out.log(head(err, 15))
+            finish_partial()
+            return EXIT_FOUND
+        slowest = max(slowest, r.elapsed)
+        leftover.add(k, case, Verdict("OK", leftover=read_leftover(d)))
+        try:
+            label = builtin_label(mode, out.read_bytes()) if mode != "program" else \
+                run_label_program(label_exe, d, out, opt.label_tl)
+        except ClassifyError as e:
+            Out.clear_status()
+            Out.log(Out.red("LABEL_FAIL") + f"  {e}")
+            Out.log(Out.dim(f"case={case.id}"))
+            Out.log(Out.yellow("---- input ----"))
+            Out.log(head(d / "in.txt"))
+            Out.log(Out.yellow(f"---- {who} ----"))
+            Out.log(head(out))
+            p = d / "stderr_label.txt"
+            if p.exists() and p.stat().st_size:
+                Out.log(Out.yellow("---- stderr_label.txt ----"))
+                Out.log(head(p, 15))
+            return EXIT_ERROR
+        res.add(label, data, case)
+
+    Out.clear_status()
+    Out.log(f"{res.total} distinct inputs" + Out.dim(f" ({res.dups} duplicates skipped)")
+            + f"  {len(res.groups)} labels  max {who} {fmt_ms(slowest)}  {time.monotonic() - start:.1f}s")
+    leftover.report(res.total)
+    res.report(outdir, workdir, opt.examples)
+    return EXIT_OK
+
+
 def cmd_last(opt: argparse.Namespace) -> int:
     workdir = Path.cwd()
     last = workdir / ".stress" / "last"
@@ -2119,7 +2401,7 @@ def cmd_clean(opt: argparse.Namespace) -> int:
     shm = _shm_dir(Path.cwd())
     if shm is not None and shm.exists():
         shutil.rmtree(shm)
-    for name in ("fail", "run", "last", "bench", "make"):
+    for name in ("fail", "run", "last", "bench", "make", "classify"):
         p = d / name
         if p.is_symlink():
             p.unlink()
@@ -2220,7 +2502,7 @@ def add_cases(p: argparse.ArgumentParser, count: int) -> None:
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
-    commands = {"run", "repro", "try", "make", "bench", "last", "restore", "clean", "init"}
+    commands = {"run", "repro", "try", "make", "bench", "classify", "last", "restore", "clean", "init"}
     if not argv or argv[0] not in commands:
         argv = ["run", *argv]
 
@@ -2233,6 +2515,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "  try       手で書いた入力（既定は in.txt）で main と愚直解を走らせて判定する",
         "  make      入力ファイルだけ書き出す",
         "  bench     生成した入力で main の実行時間と最大メモリを測る",
+        "  classify  小さい入力を愚直解の出力（答え）で分けて一覧にする",
         "  last      直前の失敗を表示する",
         "  restore   退避した手書きの in.txt（.stress/in.txt.bak）を戻す",
         "  clean     .stress/ の失敗ケースを消す",
@@ -2279,6 +2562,30 @@ def parse(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--tl", type=positive_float, default=2.0, help="制限時間 [s] (default: 2)")
     add_output_limit(p)
     add_no_leftover(p)
+
+    p = sub.add_parser("classify", help="小さい入力を愚直解の出力（答え）で分けて一覧にする")
+    add_build(p)
+    p.add_argument("names", nargs="*", help="生成器の名前（省略時は STRESS_BIG 以外の全部）")
+    p.add_argument("-n", "--iters", type=positive_int, default=1000,
+                   help="作る入力の数（生成器全部で。同じ入力も 1 回と数える） (default: 1000)")
+    p.add_argument("--seed", type=int, help="基準 seed（省略時はランダム）")
+    p.add_argument("--max-cap", type=positive_int, default=5,
+                   help="g.size() に渡す cap の上限。cap は st run と同じく 1 から増え、ここで止まる (default: 5)")
+    p.add_argument("--prog", choices=("guchoku", "main"), default="guchoku",
+                   help="出力で分けるプログラム (default: guchoku)")
+    p.add_argument("--label", default="raw", metavar="MODE",
+                   help="分け方: raw（出力の文字列そのまま、default）/ nonzero（0 かそれ以外）/ sign（負・0・正）"
+                        " / プログラム（./label や label.cpp。出力を標準入力で受け、入力のパスを第 1 引数で受けて、"
+                        "ラベルを 1 行出す）")
+    p.add_argument("--main", default="main.cpp", help="解答 (default: main.cpp)")
+    p.add_argument("--guchoku", default="guchoku.cpp", help="愚直解 (default: guchoku.cpp)")
+    p.add_argument("--tl", type=positive_float, default=2.0, help="main の制限時間 [s] (default: 2)")
+    p.add_argument("--ref-tl", type=positive_float, default=10.0, help="愚直解の制限時間 [s] (default: 10)")
+    p.add_argument("--label-tl", type=positive_float, default=10.0, help="ラベルのプログラムの制限時間 [s] (default: 10)")
+    add_output_limit(p)
+    add_no_leftover(p)
+    p.add_argument("--examples", type=int, default=3, metavar="K",
+                   help="ラベルごとにターミナルに出す例の数（小さい順） (default: 3)")
 
     p = sub.add_parser("last", help="直前の失敗を表示する")
     p.add_argument("--to-in", action="store_true", help="失敗した入力を in.txt にコピーする")
@@ -2336,7 +2643,7 @@ def main(argv: list[str]) -> int:
     opt = parse(argv)
     os.environ.update(CHILD_ENV)
     handler = {"run": cmd_run, "repro": cmd_repro, "try": cmd_try, "make": cmd_make, "bench": cmd_bench,
-               "last": cmd_last, "restore": cmd_restore, "clean": cmd_clean, "init": cmd_init}
+               "classify": cmd_classify, "last": cmd_last, "restore": cmd_restore, "clean": cmd_clean, "init": cmd_init}
     try:
         return handler[opt.command](opt)
     except KeyboardInterrupt:

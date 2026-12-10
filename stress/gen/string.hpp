@@ -1,6 +1,6 @@
 #pragma once
 
-// 文字列: str / mutate / strs / grid
+// 文字列: str / mutate / strs / grid / brackets
 
 #include "core.hpp"
 
@@ -10,6 +10,15 @@ enum class StrShape { mixed, random, periodic, palindrome, fibonacci, runs };
 
 struct StrOpt {
     StrShape shape = StrShape::mixed;
+};
+
+// 括弧列の形。random: 一様ランダム、deep: 深い入れ子（最大の深さ >= ceil(n/2)）、flat: 平坦（最大の深さ <= 2）。
+enum class BracketShape { mixed, random, deep, flat };
+
+struct BracketOpt {
+    BracketShape shape = BracketShape::mixed;
+    // 開き括弧と閉じ括弧の組を並べた文字列。"()[]" なら対応する組ごとに ( ) か [ ] を一様に選ぶ。
+    std::string_view pairs = "()";
 };
 
 template <class G>
@@ -90,7 +99,99 @@ class StringOps {
         return g;
     }
 
+    // 長さ 2n の正しい括弧列。mixed で選んだ形は "brackets=形" のタグにする。
+    std::string brackets(ll n, BracketOpt opt = {}) {
+        if (n < 0) gen_error("brackets: n must be >= 0");
+        if (opt.pairs.empty() || opt.pairs.size() % 2 != 0)
+            gen_error("brackets: pairs must be a non-empty string of even length like \"()[]\"");
+        BracketShape shape = opt.shape;
+        if (shape == BracketShape::mixed) {
+            static constexpr BracketShape all[] = {BracketShape::random, BracketShape::random, BracketShape::deep,
+                                                   BracketShape::flat};
+            shape = all[self().uniform(0, std::size(all) - 1)];
+            self().tag(std::string("brackets=") + bracket_shape_name(shape));
+        }
+        std::string s;  // まず '(' と ')' だけで作り、最後に組の種類を割り当てる
+        switch (shape) {
+            case BracketShape::deep: s = deep_brackets(n); break;
+            case BracketShape::flat: s = flat_brackets(n); break;
+            default: s = uniform_brackets(n); break;
+        }
+        const ll kinds = static_cast<ll>(opt.pairs.size() / 2);
+        if (kinds > 1 || opt.pairs[0] != '(' || opt.pairs[1] != ')') {
+            std::vector<ll> stack;
+            for (auto& c : s) {
+                if (c == '(') {
+                    const ll k = self().uniform(0, kinds - 1);
+                    stack.push_back(k);
+                    c = opt.pairs[2 * k];
+                } else {
+                    c = opt.pairs[2 * stack.back() + 1];
+                    stack.pop_back();
+                }
+            }
+        }
+        return s;
+    }
+
   private:
+    static const char* bracket_shape_name(BracketShape s) {
+        switch (s) {
+            case BracketShape::random: return "random";
+            case BracketShape::deep: return "deep";
+            case BracketShape::flat: return "flat";
+            default: return "mixed";
+        }
+    }
+    // 長さ 2n の正しい括弧列を一様に引く（サイクル補題）。
+    // '(' n 個と ')' n+1 個を並べると、和が -1 になる。累積和が最初に最小になった位置の直後から
+    // 回転させると、最後の 1 文字の手前まで累積和が 0 以上になる。そういう回転はちょうど 1 つなので、
+    // 最後の ')' を除けば正しい括弧列が一様に出る。
+    std::string uniform_brackets(ll n) {
+        std::string t(n, '(');
+        t.append(n + 1, ')');
+        self().shuffle(t);
+        ll sum = 0, mn = 0, at = 0;  // at: 累積和が最初に最小になった位置の直後
+        for (ll k = 0; k < 2 * n + 1; ++k) {
+            sum += t[k] == '(' ? 1 : -1;
+            if (sum < mn) mn = sum, at = k + 1;
+        }
+        std::rotate(t.begin(), t.begin() + at, t.end());
+        t.pop_back();
+        return t;
+    }
+    // 深さ d (ceil(n/2) <= d <= n) の入れ子を作り、残りの n-d 組を 1〜3 個の一様な括弧列に分けて
+    // ランダムな位置に差し込む。正しい括弧列のどこに正しい括弧列を差し込んでも正しいままになる。
+    std::string deep_brackets(ll n) {
+        if (n == 0) return "";
+        const ll d = self().i((n + 1) / 2, n);
+        std::string s(d, '(');
+        s.append(d, ')');
+        const ll rest = n - d;
+        if (rest > 0) {
+            for (ll len : self().partition(rest, std::min<ll>(rest, self().uniform(1, 3)), 1)) {
+                const ll pos = self().uniform(0, static_cast<ll>(s.size()));
+                s.insert(static_cast<std::size_t>(pos), uniform_brackets(len));
+            }
+        }
+        return s;
+    }
+    // 半々の確率で "()()...()"（深さ 1）か、"(()())" のような深さ 2 の塊を並べたもの。
+    std::string flat_brackets(ll n) {
+        if (n == 0) return "";
+        std::string s;
+        s.reserve(2 * n);
+        if (self().coin()) {
+            for (ll k = 0; k < n; ++k) s += "()";
+            return s;
+        }
+        for (ll len : self().partition(n, self().uniform(1, n), 1)) {
+            s += '(';
+            for (ll k = 1; k < len; ++k) s += "()";
+            s += ')';
+        }
+        return s;
+    }
     static bool has_two_distinct(std::string_view a) {
         for (std::size_t i = 1; i < a.size(); ++i)
             if (a[i] != a[0]) return true;

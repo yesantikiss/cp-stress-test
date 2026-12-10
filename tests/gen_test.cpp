@@ -1203,6 +1203,243 @@ static void test_str_others() {
     for (char c : rs) CHECK(c == '\0' || c == 'a');
 }
 
+// ---------- 括弧列 ----------
+
+// pairs の組で正しく対応しているなら最大の深さ、正しくなければ -1。
+static ll bracket_depth(const std::string& s, std::string_view pairs = "()") {
+    std::vector<ll> st;
+    ll mx = 0;
+    for (char c : s) {
+        const auto p = pairs.find(c);
+        if (p == std::string_view::npos) return -1;
+        if (p % 2 == 0) {
+            st.push_back((ll)p);
+            mx = std::max(mx, (ll)st.size());
+        } else {
+            if (st.empty() || st.back() != (ll)p - 1) return -1;
+            st.pop_back();
+        }
+    }
+    return st.empty() ? mx : -1;
+}
+
+static bool brackets_have_shape(const std::string& s, ll n, std::string_view name) {
+    const ll d = bracket_depth(s);
+    if ((ll)s.size() != 2 * n || d < 0) return false;
+    if (name == "deep") return d >= (n + 1) / 2;
+    if (name == "flat") return d <= 2;
+    return name == "random";
+}
+
+static const std::pair<BracketShape, const char*> kBracketShapes[] = {
+    {BracketShape::random, "random"}, {BracketShape::deep, "deep"}, {BracketShape::flat, "flat"}};
+
+static void test_brackets_shapes() {
+    Gen g(31);
+    for (auto [shape, name] : kBracketShapes)
+        for (ll n = 0; n <= 60; ++n)
+            for (int k = 0; k < 5; ++k) CHECK(brackets_have_shape(g.brackets(n, {.shape = shape}), n, name));
+    CHECK(g.tags().empty());
+    // 判定そのものの確認: 一様ランダムな長い括弧列は deep でも flat でもない
+    for (int k = 0; k < 20; ++k) {
+        auto s = g.brackets(200, {.shape = BracketShape::random});
+        CHECK(!brackets_have_shape(s, 200, "deep"));
+        CHECK(!brackets_have_shape(s, 200, "flat"));
+    }
+    CHECK(bracket_depth("(()") == -1 && bracket_depth(")(") == -1 && bracket_depth("(())()") == 2);
+    // flat は深さ 1 だけのものと深さ 2 のものが両方出る
+    std::set<ll> depths;
+    for (int k = 0; k < 100; ++k) depths.insert(bracket_depth(g.brackets(10, {.shape = BracketShape::flat})));
+    CHECK(depths == std::set<ll>({1, 2}));
+}
+
+static void test_brackets_uniform() {  // random は一様: n=4 の 14 通りがほぼ同じ回数出る
+    Gen g(32);
+    std::map<std::string, ll> cnt;
+    const ll trials = 14000;
+    for (ll k = 0; k < trials; ++k) ++cnt[g.brackets(4, {.shape = BracketShape::random})];
+    CHECK(cnt.size() == 14);
+    for (auto& [s, c] : cnt) CHECK(700 <= c && c <= 1300);  // 期待値 1000
+}
+
+static void test_brackets_mixed() {
+    std::set<std::string> seen;
+    for (std::uint64_t seed = 0; seed < 300; ++seed) {
+        Gen t(seed);
+        const ll n = t.i(0, 40);
+        auto s = t.brackets(n);
+        auto name = shape_tag(t, "brackets");
+        CHECK(t.tags().size() == 1);
+        CHECK(brackets_have_shape(s, n, name));
+        seen.insert(name);
+    }
+    CHECK(seen.size() == 3);
+}
+
+static void test_brackets_pairs() {
+    Gen g(33);
+    std::set<char> used;
+    for (auto [shape, name] : kBracketShapes)
+        for (ll n = 0; n <= 30; ++n) {
+            auto s = g.brackets(n, {.shape = shape, .pairs = "()[]{}"});
+            CHECK((ll)s.size() == 2 * n);
+            CHECK(bracket_depth(s, "()[]{}") >= 0);
+            used.insert(s.begin(), s.end());
+        }
+    CHECK(used.size() == 6);
+    // 1 種類なら任意の 2 文字を使える
+    auto s = g.brackets(20, {.pairs = "ab"});
+    std::string t = s;
+    for (auto& c : t) c = c == 'a' ? '(' : c == 'b' ? ')' : '?';
+    CHECK(bracket_depth(t) >= 0);
+    // 種類を変えても () の部分の並びは同じ seed なら同じ
+    Gen a(34), b(34);
+    auto x = a.brackets(30, {.shape = BracketShape::random});
+    auto y = b.brackets(30, {.shape = BracketShape::random, .pairs = "<>"});
+    for (auto& c : y) c = c == '<' ? '(' : ')';
+    CHECK(x == y);
+}
+
+// ---------- 区間 ----------
+
+static bool intervals_have_shape(const Intervals& iv, ll lo, ll hi, bool strict, std::string_view name) {
+    const ll gap = strict ? 1 : 0, d = (hi - lo) / 8;
+    for (auto [l, r] : iv) {
+        if (l < lo || r > hi || r - l < gap) return false;
+        if (name == "unit" && r - l != gap) return false;
+        if (name == "wide" && (l - lo > d || hi - r > d)) return false;
+    }
+    // l の昇順（同じなら r の降順）に並べると、disjoint は隣同士だけ、nested は包んでいる区間の
+    // スタックだけを見ればいい。
+    std::vector<Interval> v(iv.begin(), iv.end());
+    std::sort(v.begin(), v.end(), [](Interval a, Interval b) { return a.l != b.l ? a.l < b.l : a.r > b.r; });
+    if (name == "disjoint")
+        for (std::size_t x = 1; x < v.size(); ++x)
+            if (v[x - 1].r >= v[x].l) return false;
+    if (name == "nested") {
+        std::vector<Interval> st;
+        for (auto a : v) {
+            while (!st.empty() && st.back().r < a.l) st.pop_back();
+            if (!st.empty() && st.back().r < a.r) return false;  // 交わるのに含まれない
+            st.push_back(a);
+        }
+    }
+    return true;
+}
+
+// 総当たりで laminar か調べる（上の速い判定の確認用）。
+static bool laminar_naive(const Intervals& iv) {
+    for (std::size_t x = 0; x < iv.size(); ++x)
+        for (std::size_t y = x + 1; y < iv.size(); ++y) {
+            const auto a = iv[x], b = iv[y];
+            const bool apart = a.r < b.l || b.r < a.l;
+            const bool contain = (a.l <= b.l && b.r <= a.r) || (b.l <= a.l && a.r <= b.r);
+            if (!apart && !contain) return false;
+        }
+    return true;
+}
+
+static const std::pair<IntervalShape, const char*> kIntervalShapes[] = {
+    {IntervalShape::random, "random"}, {IntervalShape::nested, "nested"}, {IntervalShape::disjoint, "disjoint"},
+    {IntervalShape::unit, "unit"},     {IntervalShape::wide, "wide"}};
+
+static void test_intervals_shapes() {
+    Gen g(41);
+    for (bool strict : {false, true})
+        for (auto [shape, name] : kIntervalShapes)
+            for (int k = 0; k < 300; ++k) {
+                const ll lo = g.i(-5, 5), hi = lo + g.i(strict ? 1 : 0, 40);
+                const ll pts = hi - lo + 1;
+                const ll cnt = shape == IntervalShape::disjoint ? g.i(0, pts / (strict ? 2 : 1)) : g.i(0, 30);
+                auto iv = g.intervals(cnt, lo, hi, {.shape = shape, .strict = strict});
+                CHECK((ll)iv.size() == cnt);
+                CHECK(intervals_have_shape(iv, lo, hi, strict, name));
+            }
+    CHECK(g.tags().empty());
+    // 判定そのものの確認: random の多くは nested でも disjoint でもない
+    int bad_nested = 0, bad_disjoint = 0;
+    for (int k = 0; k < 50; ++k) {
+        auto iv = g.intervals(20, 1, 1000, {.shape = IntervalShape::random});
+        bad_nested += !intervals_have_shape(iv, 1, 1000, false, "nested");
+        bad_disjoint += !intervals_have_shape(iv, 1, 1000, false, "disjoint");
+    }
+    CHECK(bad_nested > 40 && bad_disjoint > 40);
+    for (int k = 0; k < 300; ++k) {  // 速い判定と総当たりが一致する
+        auto iv = g.intervals(8, 1, 12);
+        CHECK(intervals_have_shape(iv, 1, 12, false, "nested") == laminar_naive(iv));
+    }
+    // nested は深い入れ子（5 重以上）も、ほぼ平らなもの（2 重まで）も出る
+    bool deep = false, flat = false;
+    for (int k = 0; k < 200; ++k) {
+        auto iv = g.intervals(30, 1, 1000000, {.shape = IntervalShape::nested});
+        ll mx = 0;
+        for (auto a : iv) {
+            ll c = 0;
+            for (auto b : iv) c += b.l <= a.l && a.r <= b.r;
+            mx = std::max(mx, c);
+        }
+        deep |= mx >= 5, flat |= mx <= 2;
+    }
+    CHECK(deep && flat);
+    // 大きい範囲と大きい k でも止まらない
+    auto big = g.intervals(200000, -1000000000000000000LL, 1000000000000000000LL, {.shape = IntervalShape::nested});
+    CHECK(big.size() == 200000);
+    CHECK(intervals_have_shape(big, -1000000000000000000LL, 1000000000000000000LL, false, "nested"));
+    auto dis = g.intervals(100000, 1, 200000, {.shape = IntervalShape::disjoint, .strict = true});
+    CHECK(intervals_have_shape(dis, 1, 200000, true, "unit"));
+    CHECK(intervals_have_shape(dis, 1, 200000, true, "disjoint"));  // 200000 点に 2 点ずつでちょうど埋まる
+}
+
+static void test_intervals_mixed() {
+    std::set<std::string> seen;
+    for (std::uint64_t seed = 0; seed < 400; ++seed) {
+        Gen t(seed);
+        const bool strict = t.coin();
+        const ll hi = t.i(strict ? 2 : 1, 30);
+        auto iv = t.intervals(t.i(0, 15), 1, hi, {.strict = strict});
+        auto name = shape_tag(t, "intervals");
+        CHECK(t.tags().size() == 1);
+        CHECK(intervals_have_shape(iv, 1, hi, strict, name));
+        seen.insert(name);
+    }
+    CHECK(seen.size() == 5);
+    // 交わらない区間が入りきらないときは disjoint を選ばない
+    for (std::uint64_t seed = 0; seed < 200; ++seed) {
+        Gen t(seed);
+        t.intervals(6, 1, 5);
+        CHECK(shape_tag(t, "intervals") != "disjoint");
+    }
+}
+
+static void test_interval_single() {
+    Gen g(42);
+    for (bool strict : {false, true})
+        for (auto [shape, name] : {std::pair{IntervalShape::random, "random"}, std::pair{IntervalShape::unit, "unit"},
+                                   std::pair{IntervalShape::wide, "wide"}})
+            for (int k = 0; k < 500; ++k) {
+                const ll lo = g.i(-5, 5), hi = lo + g.i(strict ? 1 : 0, 40);
+                auto x = g.interval(lo, hi, {.shape = shape, .strict = strict});
+                CHECK(intervals_have_shape(Intervals{{x}}, lo, hi, strict, name));
+            }
+    CHECK(g.tags().empty());
+    // random は端を含む全部の組が出る
+    std::set<std::pair<ll, ll>> seen;
+    for (int k = 0; k < 2000; ++k) {
+        auto [l, r] = g.interval(1, 5, {.shape = IntervalShape::random, .strict = true});
+        seen.insert({l, r});
+    }
+    CHECK(seen.size() == 10);
+    std::set<std::string> shapes;
+    for (std::uint64_t seed = 0; seed < 100; ++seed) {
+        Gen t(seed);
+        auto x = t.interval(1, 100);
+        auto name = shape_tag(t, "interval");
+        CHECK(intervals_have_shape(Intervals{{x}}, 1, 100, false, name));
+        shapes.insert(name);
+    }
+    CHECK(shapes == std::set<std::string>({"random", "unit", "wide"}));
+}
+
 // ---------- 巨大整数 ----------
 
 static void test_big() {
@@ -1290,6 +1527,13 @@ static void test_output() {
     o.out_lines(vb);
     o.out_lines(std::vector<std::vector<bool>>{{true, false}, {false, true}});
     CHECK(o.buffer() == "1 2 x c 3 4 yz\n\n1 2\n1 2 9\nab\ncd\n1 0 1\n1 0 1\n1 0 1\n1\n0\n1\n1 0\n0 1\n");
+    Gen p(0);
+    Intervals iv;
+    iv.push_back({1, 3});
+    iv.push_back({-2, 5});
+    p.out(iv);
+    p.out(7, Interval{2, 4}, std::vector<ll>{9});
+    CHECK(p.buffer() == "1 3\n-2 5\n7 2 4 9\n");
 }
 
 static void test_tags() {  // mixed で選ばれた形と、g.tag で付けたもの
@@ -1478,6 +1722,24 @@ static void test_gen_errors() {
     CHECK(dies([](Gen& g) { g.grid(2, -1, ".#"); }));
     CHECK(dies([](Gen& g) { g.grid(2, 2, ""); }));
     CHECK(dies([](Gen& g) { g.grid(-1, 2, [] { return '.'; }); }));
+    // 括弧列と区間
+    CHECK(dies([](Gen& g) { g.brackets(-1); }));
+    CHECK(dies([](Gen& g) { g.brackets(3, {.pairs = ""}); }));
+    CHECK(dies([](Gen& g) { g.brackets(3, {.pairs = "()["}); }));
+    CHECK(!dies([](Gen& g) { g.brackets(0, {.pairs = "[]"}); }));
+    CHECK(dies([](Gen& g) { g.interval(5, 4); }));
+    CHECK(dies([](Gen& g) { g.interval(5, 5, {.strict = true}); }));
+    CHECK(!dies([](Gen& g) { g.interval(5, 5); }));
+    CHECK(dies([](Gen& g) { g.interval(1, 10, {.shape = IntervalShape::nested}); }));
+    CHECK(dies([](Gen& g) { g.interval(1, 10, {.shape = IntervalShape::disjoint}); }));
+    CHECK(dies([](Gen& g) { g.interval(LLONG_MIN, LLONG_MAX); }));
+    CHECK(dies([](Gen& g) { g.intervals(-1, 1, 10); }));
+    CHECK(dies([](Gen& g) { g.intervals(3, 10, 1); }));
+    CHECK(dies([](Gen& g) { g.intervals(3, 1, 1, {.strict = true}); }));
+    CHECK(dies([](Gen& g) { g.intervals(6, 1, 5, {.shape = IntervalShape::disjoint}); }));
+    CHECK(dies([](Gen& g) { g.intervals(3, 1, 5, {.shape = IntervalShape::disjoint, .strict = true}); }));
+    CHECK(!dies([](Gen& g) { g.intervals(5, 1, 5, {.shape = IntervalShape::disjoint}); }));
+    CHECK(!dies([](Gen& g) { g.intervals(100, 1, 1, {.shape = IntervalShape::nested}); }));
     CHECK(dies([](Gen& g) { g.big(0); }));
     CHECK(dies([](Gen& g) { g.big(3, {.digits = "0"}); }));
     CHECK(dies([](Gen& g) { g.big_range("10", "9"); }));
@@ -1523,6 +1785,13 @@ int main(int argc, char** argv) {
                                   {"str_shapes", test_str_shapes},
                                   {"str_mixed", test_str_mixed},
                                   {"str_others", test_str_others},
+                                  {"brackets_shapes", test_brackets_shapes},
+                                  {"brackets_uniform", test_brackets_uniform},
+                                  {"brackets_mixed", test_brackets_mixed},
+                                  {"brackets_pairs", test_brackets_pairs},
+                                  {"intervals_shapes", test_intervals_shapes},
+                                  {"intervals_mixed", test_intervals_mixed},
+                                  {"interval_single", test_interval_single},
                                   {"big", test_big},
                                   {"big_conversion", test_big_conversion},
                                   {"prime", test_prime},

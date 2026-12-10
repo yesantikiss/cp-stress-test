@@ -176,7 +176,7 @@ void judge(Judge& j) {
 
 ### 実数
 
-誤差だけの問題なら checker はいらず、`st --cmp float:1e-6` で足りる（[使い方](usage.md#比較方法)）。答えが一意でない実数の問題は checker で確かめる。
+誤差だけの問題なら checker はいらず、`st --cmp float:1e-6` で足りる（[比較方法](verdict.md#比較方法)）。答えが一意でない実数の問題は checker で確かめる。
 
 ```cpp
 #include <algorithm>

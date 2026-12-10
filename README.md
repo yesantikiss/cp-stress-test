@@ -70,28 +70,33 @@ found after 1 cases (0.0s)
 
 失敗した入力は `in.txt` にコピーされるので、そのまま main をデバッグできる。全部通れば終了コード 0、失敗を見つけたら 1 を返す。
 
+## コマンド一覧
+
+| コマンド | 内容 |
+| --- | --- |
+| [`st` / `st run`](docs/commands/run.md) | ランダムテストを回す |
+| [`st repro`](docs/commands/repro.md) | 失敗したケースを 1 つ再現する |
+| [`st try`](docs/commands/try.md) | 手で書いた入力で main と愚直解を走らせて判定する |
+| [`st make`](docs/commands/make.md) | 入力ファイルだけ書き出す |
+| [`st bench`](docs/commands/bench.md) | 生成した入力で main の実行時間と最大メモリを測る |
+| [`st classify`](docs/commands/classify.md) | 小さい入力を愚直解の出力（答え）で分けて一覧にする |
+| [`st last`](docs/commands/last.md) | 直前の失敗を表示する |
+| [`st restore`](docs/commands/restore.md) | 退避した手書きの in.txt を戻す |
+| [`st clean`](docs/commands/clean.md) | `.stress/` の失敗ケースを消す |
+| [`st init`](docs/commands/init.md) | 雛形を置く |
+
 ## ドキュメント
 
-- [使い方](docs/usage.md): `st` のコマンドとオプション、失敗の保存、入力の読み残しの警告、ビルドの設定
-- [gen.cpp の書き方](docs/gen.md): ジェネレーターと `stress/gen.hpp` の関数
-- [checker.cpp の書き方](docs/checker.md): スペシャルジャッジと `stress/judge.hpp`
-- [インタラクティブ問題](docs/interactive.md): interactor.cpp と `st -i`
-- [小さい入力の答えを一覧にする](docs/classify.md): `st classify` で、小さい入力を愚直解の出力で分けて並べる
-- [このライブラリのテスト](docs/testing.md): 何を確かめているか、CI、テストしていないもの
+- [目的から探す](docs/recipes.md): 「TLE しないか確かめたい」「規則を探したい」のように、やりたいことから引く
+- [gen.cpp の書き方](docs/gen/README.md): 配列、木、グラフ、文字列などを作る関数
+- [checker.cpp の書き方](docs/checker.md) / [インタラクティブ問題](docs/interactive.md)
+- [全ページの目次](docs/README.md)
 
 動く例は [examples/](examples) にある（checker と適応的な interactor）。
 
 ## まだできないこと
 
 - 2 回実行する形式の問題（1 回目の出力を 2 回目の入力に渡す通信問題）
-
-## テスト
-
-```bash
-bash tests/run_tests.sh
-```
-
-何を確かめているかは [docs/testing.md](docs/testing.md)。
 
 ## ライセンス
 

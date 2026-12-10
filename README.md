@@ -76,6 +76,7 @@ found after 1 cases (0.0s)
 - [gen.cpp の書き方](docs/gen.md): ジェネレーターと `stress/gen.hpp` の関数
 - [checker.cpp の書き方](docs/checker.md): スペシャルジャッジと `stress/judge.hpp`
 - [インタラクティブ問題](docs/interactive.md): interactor.cpp と `st -i`
+- [小さい入力の答えを一覧にする](docs/classify.md): `st classify` で、小さい入力を愚直解の出力で分けて並べる
 - [このライブラリのテスト](docs/testing.md): 何を確かめているか、CI、テストしていないもの
 
 動く例は [examples/](examples) にある（checker と適応的な interactor）。

@@ -19,13 +19,15 @@
 //   gen/graph.hpp   tree / parents / graph / digraph / dag / bipartite
 //   gen/big.hpp     big / big_range、digits::*
 //   gen/number.hpp  prime / highly_composite
-//   gen/string.hpp  str / mutate / strs / grid
+//   gen/interval.hpp interval / intervals
+//   gen/string.hpp  str / mutate / strs / grid / brackets
 //   gen/output.hpp  out / out_lines / raw
 
 #include "gen/array.hpp"
 #include "gen/big.hpp"
 #include "gen/core.hpp"
 #include "gen/graph.hpp"
+#include "gen/interval.hpp"
 #include "gen/number.hpp"
 #include "gen/output.hpp"
 #include "gen/string.hpp"
@@ -35,6 +37,7 @@ namespace stress {
 class Gen : public Core,
             public ArrayOps<Gen>,
             public GraphOps<Gen>,
+            public IntervalOps<Gen>,
             public BigOps<Gen>,
             public NumberOps<Gen>,
             public StringOps<Gen>,
@@ -46,11 +49,17 @@ class Gen : public Core,
 }  // namespace stress
 
 namespace digits = stress::digits;
+using stress::BipartiteLabel;
+using stress::BracketShape;
 using stress::Edges;
 using stress::Gen;
 using stress::DigraphShape;
 using stress::GraphShape;
+using stress::Interval;
+using stress::IntervalShape;
+using stress::Intervals;
 using stress::Reach;
+using stress::SeqShape;
 using stress::Range;
 using stress::StrShape;
 using stress::TreeShape;

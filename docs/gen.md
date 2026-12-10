@@ -1,6 +1,6 @@
 # gen.cpp
 
-`stress/gen.hpp` を include してジェネレーターを書く。中身は `stress/gen/` 以下の `core.hpp`（乱数）、`array.hpp`、`graph.hpp`（木とグラフ）、`string.hpp`、`big.hpp`（巨大整数）、`number.hpp`（素数と高度合成数）、`output.hpp` に分かれているが、gen.cpp からは `stress/gen.hpp` だけ include すればいい。
+`stress/gen.hpp` を include してジェネレーターを書く。中身は `stress/gen/` 以下の `core.hpp`（乱数）、`array.hpp`、`interval.hpp`（区間）、`graph.hpp`（木とグラフ）、`string.hpp`（文字列と括弧列）、`big.hpp`（巨大整数）、`number.hpp`（素数と高度合成数）、`output.hpp` に分かれているが、gen.cpp からは `stress/gen.hpp` だけ include すればいい。
 
 ```cpp
 #include "stress/gen.hpp"
@@ -34,6 +34,7 @@ STRESS_BIG(max) {                  // 最大ケース。st では使わず、st 
 | [選択と並べ替え](#選択と並べ替え) | `choice(v)` `shuffle(v)` |
 | [値の指定（Range とラムダ）](#値の指定range-とラムダ) | `Range{lo, hi}` やラムダ、関数オブジェクトでの指定 |
 | [配列](#配列) | `vec(n, lo, hi)` `seq(n, lo, hi, {...})` `sorted(n, lo, hi, {...})` `distinct(n, lo, hi)` `perm(n)` `partition(sum, k, min_value = 0)` |
+| [区間](#区間) | `interval(lo, hi, {...})` `intervals(k, lo, hi, {...})` |
 | [木](#木) | `tree(n, {...})` |
 | [根付き木（親の列）](#根付き木親の列) | `parents(n, {...})` |
 | [グラフ](#グラフ) | `graph(n, m, {...})` |
@@ -43,9 +44,10 @@ STRESS_BIG(max) {                  // 最大ケース。st では使わず、st 
 | [辺に文字を付ける](#辺に文字を付ける) | 重みの代わりに文字を出力する方法 |
 | [頂点番号](#頂点番号) | `g.one_indexed = false` による 0 始まりへの切り替え |
 | [文字列](#文字列) | `str(n, "ab", {...})` `mutate(s, k, alphabet)` `strs(k, total, "ab", {...})` `grid(h, w, ".#")` |
+| [括弧列](#括弧列) | `brackets(n, {...})` |
 | [巨大整数](#巨大整数) | `big(len, {...})` `big_range("1", "1e100", {...})`（文字列で返す） |
 | [素数と高度合成数](#素数と高度合成数) | `prime(lo, hi)` `highly_composite(hi)` `highly_composite(lo, hi)` |
-| [出力](#出力) | `out(...)` `out(edges)` `out_lines(v)` `raw(s)` |
+| [出力](#出力) | `out(...)` `out(edges)` `out(intervals)` `out_lines(v)` `raw(s)` |
 | [タグ](#タグ) | `tag("name")`（失敗時に表示される） |
 | [前の答えで復号するクエリ](#前の答えで復号するクエリ) | gen.cpp 内で答えを計算しながら暗号化して出す例 |
 
@@ -205,6 +207,42 @@ auto a = g.seq(n, Range{-5, 5}, {.shape = SeqShape::edge});
 | `edge` | `lo` と `hi` だけ |
 
 `vec` の動きは変わらない。座標や重みのように一様でいい部品は `vec`、配列そのものが入力の主役なら `seq` を使うといい。狭義の単調列は `seq` には無いので `sorted` の `.strict` を使う。
+
+## 区間
+
+```cpp
+auto [l, r] = g.interval(1, n);                                      // 区間 1 個、形は混ぜる
+g.out(g.interval(1, n, {.strict = true}));                           // "l r"（l < r）
+auto iv = g.intervals(k, 1, n);                                      // k 個、形は混ぜる
+auto iv = g.intervals(k, 1, n, {.shape = IntervalShape::nested});
+g.out(iv);                                                           // 1 個 1 行
+```
+
+| 関数 | 返すもの |
+| --- | --- |
+| `g.interval(lo, hi, {...})` | `[lo, hi]` に含まれる閉区間 `Interval{l, r}` を 1 個 |
+| `g.intervals(k, lo, hi, {...})` | `[lo, hi]` に含まれる閉区間を k 個（`Intervals`、`vector<Interval>` と同じように使える）。順番はランダム |
+
+| オプション | 既定 | 意味 |
+| --- | --- | --- |
+| `.shape` | `IntervalShape::mixed` | 区間の形（下の表） |
+| `.strict` | `false` | `true` なら `l < r`、`false` なら `l <= r` |
+
+| `.shape` | 形 |
+| --- | --- |
+| `IntervalShape::random` | `l` と `r` を `i(lo, hi)` で独立に引いて並べたもの（`strict` なら同じ値を引き直す）。区間どうしの関係は決めない |
+| `IntervalShape::nested` | 入れ子（laminar）。どの 2 つも、共通の点を持たないか一方が他方を含む。深い入れ子も平らなものも出る。範囲が狭いと同じ区間が重なる |
+| `IntervalShape::disjoint` | どの 2 つも共通の点を持たない（`[1, 3]` と `[3, 5]` は 3 を共有するので不可、`[1, 3]` と `[4, 5]` は可） |
+| `IntervalShape::unit` | 長さが最小。`strict` でなければ `l = r`、`strict` なら `r = l + 1` |
+| `IntervalShape::wide` | 全体に近い長い区間。`l - lo` と `hi - r` がどちらも `(hi - lo) / 8` 以下 |
+| `IntervalShape::mixed`（省略時） | 上のどれかを選ぶ（random が 2 倍の重み）。選んだ形は `interval=形` / `intervals=形` のタグにする |
+
+- `interval`: 形は random / unit / wide だけ。nested と disjoint を指定するとエラー（区間 1 個では意味がないので）。クエリを 1 本ずつ作るときは、`interval` を毎回呼ぶとクエリごとに形が混ざる。
+- `intervals`: 形は k 個すべてに共通。k 個の関係（入れ子・交わらない）を決めたいときに使う。
+- `intervals` の disjoint: k 個が入りきらない（`k > hi - lo + 1`、`strict` なら `k > (hi - lo + 1) / 2`）と、指定したときはエラー、mixed では disjoint を選ばない。
+- nested と disjoint は、`[lo, hi]` を区間の数だけの区切りに分けて、それぞれの中から区間を 1 個取る。nested はさらに取った区間の内側で同じことをくり返す。
+- `lo > hi`、`strict` で `lo = hi`、`hi - lo` が `2^63 - 1` 以上のときはエラー。
+- 並べたいときは `std::sort(iv.begin(), iv.end())`（`l`、`r` の順に比べる）。半開区間 `[l, r)` が欲しいときは `.strict = true` で `hi` を 1 大きくする。
 
 ## 木
 
@@ -496,6 +534,34 @@ auto s = g.str(n, [&] { return g.coin(0.1) ? 'b' : 'a'; });
 - `mutate`: 同じ位置や同じ文字を選ぶこともあるので、実際に変わる文字数は k 以下。
 - `strs`: 各長さが 1 以上になるように `partition` で分ける。`total < k` だとエラー。
 
+## 括弧列
+
+```cpp
+auto s = g.brackets(n);                                         // 長さ 2n、形は混ぜる
+auto s = g.brackets(n, {.shape = BracketShape::deep});
+auto s = g.brackets(n, {.pairs = "()[]"});                      // 2 種類の括弧
+```
+
+| 関数 | 返すもの |
+| --- | --- |
+| `g.brackets(n, {...})` | 長さ 2n の正しい括弧列（`string`） |
+
+| オプション | 既定 | 意味 |
+| --- | --- | --- |
+| `.shape` | `BracketShape::mixed` | 括弧列の形（下の表） |
+| `.pairs` | `"()"` | 開き括弧と閉じ括弧を組にして並べた文字列。`"()[]{}"` なら、対応する組ごとに 3 種類から一様に選ぶ |
+
+| `.shape` | 形 |
+| --- | --- |
+| `BracketShape::random` | 長さ 2n の正しい括弧列から一様に選ぶ |
+| `BracketShape::deep` | 深い入れ子。最大の深さが `ceil(n/2)` 以上 |
+| `BracketShape::flat` | 平坦。半々で `()()...()`（深さ 1）か、`(()())` のような深さ 2 の塊を並べたもの |
+| `BracketShape::mixed`（省略時） | 上のどれかを選ぶ（random が 2/4、他は 1/4 ずつ）。選んだ形は `brackets=形` のタグにする |
+
+- random: 左から `(` と `)` を適当に置いていくと浅い列に偏るので、サイクル補題で一様にしている。`(` n 個と `)` n+1 個をシャッフルし、累積和が最初に最小になった位置の直後から回転させて、最後の `)` を除く。
+- deep: 深さ d（`ceil(n/2)` 以上 n 以下、`i` で引くので n ちょうどの一本道も出やすい）の入れ子に、残りの n-d 組を 1〜3 個の一様な括弧列にしてランダムな位置へ差し込む。
+- `.pairs`: 偶数文字で、空でないこと。1 組なら `"ab"` のように任意の 2 文字を使える。形は `(` `)` で作ってから種類を割り当てるので、同じ seed なら `.pairs` を変えても並びの形は同じ。
+
 ## 巨大整数
 
 ```cpp
@@ -593,6 +659,7 @@ ll w = v.back();                                // 10^18 以下で約数が最�
 | --- | --- |
 | `g.out(a, b, ...)` | 引数を空白区切りで 1 行。`vector` は要素を空白区切りで展開する |
 | `g.out(es)` | 辺のリストを 1 本 1 行。重み付きなら `u v w`、なければ `u v` |
+| `g.out(iv)` | 区間のリスト（`Intervals`）を 1 個 1 行で `l r` |
 | `g.out_lines(v)` | 1 要素 1 行（グリッドや文字列のリスト向け） |
 | `g.raw(s)` | 改行なしでそのまま足す |
 
@@ -605,7 +672,8 @@ g.out_lines(grid);
 ```
 
 - `char` はそのまま 1 文字、`bool` は `1` / `0`、実数は値を表せる一番短い形（`std::to_chars`）で出る。
-- `Edges` と `vector<string>` は他の値と並べて `out(...)` に入れられない（コンパイルエラーになる）。それぞれ `out(es)` と `out_lines(v)` で単独で出す。
+- `Edges` と `Intervals` と `vector<string>` は他の値と並べて `out(...)` に入れられない（コンパイルエラーになる）。それぞれ `out(es)`、`out(iv)`、`out_lines(v)` で単独で出す。
+- 区間 1 個（`Interval`）は他の値と並べられ、`l r` の 2 つとして出る（`g.out(2, g.interval(1, n))` で `2 l r`）。
 - 出力はバッファにためて、ジェネレーターが終わったときにまとめて書き出す。
 
 ## タグ
@@ -628,6 +696,8 @@ mixed の形で選ばれたものは自動で付く。形を指定したとき�
 | `graph.base=形` `digraph.base=形` | random の形で最初に全域木を入れたとき（`graph` の `connected`、`digraph` の `weak` / `root`）、その木の形 |
 | `str=形` | `str` / `strs` で mixed が選んだ形 |
 | `seq=形` | `seq` で mixed が選んだ形 |
+| `interval=形` `intervals=形` | `interval` / `intervals` で mixed が選んだ形 |
+| `brackets=形` | `brackets` で mixed が選んだ形 |
 
 | 関数 | 動き |
 | --- | --- |

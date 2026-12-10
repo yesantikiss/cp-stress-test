@@ -2173,7 +2173,6 @@ class Classified:
     def __init__(self, mode: str) -> None:
         self.mode = mode
         self.groups: dict[str, list[tuple[bytes, Case]]] = {}
-        self.seen: set[bytes] = set()
         self.dups = 0
 
     def add(self, label: str, data: bytes, case: Case) -> None:
@@ -2259,6 +2258,7 @@ def cmd_classify(opt: argparse.Namespace) -> int:
     if mode == "program":
         label_src, is_cxx = find_label_program(workdir, opt.label)
     use_main = opt.prog == "main"
+    jobs = resolve_jobs(opt.jobs)
     # prepare() が見る判定の設定（愚直解か main の片方だけを使う）
     opt.checker = opt.interactor = None
     opt.ref = False
@@ -2280,65 +2280,111 @@ def cmd_classify(opt: argparse.Namespace) -> int:
     # st run と同じ並び（同じ --seed なら同じケース）。cap は 1 から 10 ケースごとに増え、--max-cap で止まる
     cases = list(CaseStream(gens, set(), None, opt.iters, base, opt.max_cap, math.inf))
     Out.log(Out.dim(f"prog={who} label={opt.label} gens={','.join(gens)} max_cap={opt.max_cap} n={opt.iters}"
-                    f" base_seed={base}"))
+                    f" base_seed={base}" + (f" jobs={jobs}" if jobs > 1 else "")))
 
-    d = work_root(workdir)
+    run_dir = work_root(workdir)
     outdir = workdir / ".stress" / "classify"
-    res = Classified(mode)
-    leftover = LeftoverStats()
-    start = last_status = time.monotonic()
-    slowest = 0.0
+    start = time.monotonic()
+    last_status = 0.0
 
-    def finish_partial() -> None:
-        if res.groups:
-            Out.log(Out.yellow("---- classified so far ----") + Out.dim(f"  {res.total} distinct inputs"))
-            res.report(outdir, workdir, opt.examples)
-        else:
-            if outdir.exists():
-                shutil.rmtree(outdir)
-            Out.log(Out.dim("（まだ分類したケースはない）"))
-
-    for k, case in enumerate(cases):
+    def status(text: str) -> None:
+        nonlocal last_status
         now = time.monotonic()
         if now - last_status > 0.1:
-            Out.status(f"[{k}/{len(cases)}] {res.total} distinct  max {fmt_ms(slowest)}  {now - start:.1f}s")
+            Out.status(f"{text}  {now - start:.1f}s")
             last_status = now
+
+    # 1. 入力を全部作る（-j なら並列）。gen の失敗は番号が一番小さいものを報告する
+    inputs: dict[str, bytes] = {}  # case.id -> 入力
+    n_gen = 0
+
+    def gen_one(case: Case, d: Path) -> Verdict:
         fresh_dir(d)
         if (bad := generate(progs, case, d, opt)) is not None:
-            Out.clear_status()
-            Out.log(Out.red(bad.kind) + f"  {bad.detail}")
-            Out.log(Out.dim(f"case={case.id}"))
-            return EXIT_ERROR
-        data = (d / "in.txt").read_bytes()
-        if data in res.seen:
-            res.dups += 1
-            continue
-        res.seen.add(data)
-        out = d / "out_ref.txt" if not use_main else d / "out_main.txt"
-        err = d / ("stderr_ref.txt" if not use_main else "stderr_main.txt")
-        r = run(exe, d / "in.txt", out, err, tl, d, output_mb=opt.output_limit)
+            return bad
+        inputs[case.id] = (d / "in.txt").read_bytes()
+        return Verdict("OK")
+
+    def on_gen(idx: int, case: Case, v: Verdict) -> None:
+        nonlocal n_gen
+        n_gen += 1
+        status(f"[gen {n_gen}/{len(cases)}]")
+
+    runner = Runner(run_dir, jobs, gen_one)
+    try:
+        found = runner.search(cases, lambda v: v.kind != "OK", on_gen)
+    finally:
+        runner.close()
+    if found is not None:
+        _, case, bad, _ = found
+        Out.clear_status()
+        Out.log(Out.red(bad.kind) + f"  {bad.detail}")
+        Out.log(Out.dim(f"case={case.id}"))
+        return EXIT_ERROR
+
+    # 2. 同じ入力を消して（番号が一番小さいケースを残す）、入力の長さ -> 文字列の順に並べる
+    first: dict[bytes, Case] = {}
+    for case in cases:
+        first.setdefault(inputs[case.id], case)
+    dups = len(cases) - len(first)
+    order = sorted(first.items(), key=lambda it: (len(it[0]), it[0]))
+    uniq = [case for _, case in order]
+
+    # 3. その順に分類する（-j なら並列）。失敗したら、その並びで一番前（一番小さい入力）の失敗を報告する。
+    #    st run と同じしくみなので、-j の値によらず同じ結果になる
+    results: dict[int, Verdict] = {}
+
+    def classify_one(case: Case, d: Path) -> Verdict:
+        fresh_dir(d)
+        inp = d / "in.txt"
+        inp.write_bytes(inputs[case.id])
+        out = d / ("out_main.txt" if use_main else "out_ref.txt")
+        err = d / ("stderr_main.txt" if use_main else "stderr_ref.txt")
+        r = run(exe, inp, out, err, tl, d, output_mb=opt.output_limit)
         if r.status != "OK":
-            Out.clear_status()
             what = {"TLE": f"{who} exceeded {tl}s", "OLE": f"{who} output exceeded {opt.output_limit:g} MB"}.get(
                 r.status, f"{who}: {describe_code(r.code)}")
-            kind = r.status if use_main else "REF_" + r.status
-            Out.log(Out.red(kind) + f"  {what}")
-            Out.log(Out.dim(f"case={case.id}  ->  st repro {case.id}" + judge_flags(opt)))
-            Out.log(Out.yellow("---- input ----"))
-            Out.log(head(d / "in.txt"))
-            if err.stat().st_size:
-                Out.log(Out.yellow(f"---- {err.name} ----"))
-                Out.log(head(err, 15))
-            finish_partial()
-            return EXIT_FOUND
-        slowest = max(slowest, r.elapsed)
-        leftover.add(k, case, Verdict("OK", leftover=read_leftover(d)))
+            return Verdict(r.status if use_main else "REF_" + r.status, what, r.elapsed)
+        lo = read_leftover(d)
         try:
             label = builtin_label(mode, out.read_bytes()) if mode != "program" else \
                 run_label_program(label_exe, d, out, opt.label_tl)
         except ClassifyError as e:
-            Out.clear_status()
-            Out.log(Out.red("LABEL_FAIL") + f"  {e}")
+            return Verdict("LABEL_FAIL", str(e), r.elapsed, leftover=lo)
+        return Verdict("OK", label, r.elapsed, leftover=lo)  # detail にラベルを入れる
+
+    def on_classified(idx: int, case: Case, v: Verdict) -> None:
+        results[idx] = v
+        status(f"[{len(results)}/{len(uniq)}] {len(uniq)} distinct")
+
+    runner = Runner(run_dir, jobs, classify_one)
+    try:
+        found = runner.search(uniq, lambda v: v.kind != "OK", on_classified)
+        # 失敗より前のケースだけを数える（後ろのケースは -j によって走ったり走らなかったりする）
+        stop = found[0] if found is not None else len(uniq)
+        res = Classified(mode)
+        res.dups = dups
+        leftover = LeftoverStats()
+        slowest = 0.0
+        for idx in range(stop):
+            v = results[idx]
+            case = uniq[idx]
+            res.add(v.detail, inputs[case.id], case)
+            leftover.add(idx, case, v)
+            slowest = max(slowest, v.elapsed)
+        Out.clear_status()
+        if found is None:
+            Out.log(f"{res.total} distinct inputs" + Out.dim(f" ({res.dups} duplicates skipped)")
+                    + f"  {len(res.groups)} labels  max {who} {fmt_ms(slowest)}  {time.monotonic() - start:.1f}s")
+            leftover.report(res.total)
+            res.report(outdir, workdir, opt.examples)
+            return EXIT_OK
+
+        _, case, v, d = found
+        out = d / ("out_main.txt" if use_main else "out_ref.txt")
+        err = d / ("stderr_main.txt" if use_main else "stderr_ref.txt")
+        Out.log(Out.red(v.kind) + f"  {v.detail}")
+        if v.kind == "LABEL_FAIL":
             Out.log(Out.dim(f"case={case.id}"))
             Out.log(Out.yellow("---- input ----"))
             Out.log(head(d / "in.txt"))
@@ -2349,15 +2395,24 @@ def cmd_classify(opt: argparse.Namespace) -> int:
                 Out.log(Out.yellow("---- stderr_label.txt ----"))
                 Out.log(head(p, 15))
             return EXIT_ERROR
-        res.add(label, data, case)
-
-    Out.clear_status()
-    Out.log(f"{res.total} distinct inputs" + Out.dim(f" ({res.dups} duplicates skipped)")
-            + f"  {len(res.groups)} labels  max {who} {fmt_ms(slowest)}  {time.monotonic() - start:.1f}s")
-    leftover.report(res.total)
-    res.report(outdir, workdir, opt.examples)
-    return EXIT_OK
-
+        Out.log(Out.dim(f"case={case.id}  ->  st repro {case.id}" + judge_flags(opt)))
+        Out.log(Out.yellow("---- input ----"))
+        Out.log(head(d / "in.txt"))
+        if err.exists() and err.stat().st_size:
+            Out.log(Out.yellow(f"---- {err.name} ----"))
+            Out.log(head(err, 15))
+        leftover.report(res.total)
+        if res.groups:
+            Out.log(Out.yellow("---- classified so far ----")
+                    + Out.dim(f"  {res.total} distinct inputs smaller than this one"))
+            res.report(outdir, workdir, opt.examples)
+        else:
+            if outdir.exists():
+                shutil.rmtree(outdir)
+            Out.log(Out.dim("（これより小さい入力は無いので、分類したケースはない）"))
+        return EXIT_FOUND
+    finally:
+        runner.close()
 
 def cmd_last(opt: argparse.Namespace) -> int:
     workdir = Path.cwd()
@@ -2584,6 +2639,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--label-tl", type=positive_float, default=10.0, help="ラベルのプログラムの制限時間 [s] (default: 10)")
     add_output_limit(p)
     add_no_leftover(p)
+    p.add_argument("-j", "--jobs", type=int, nargs="?", const=0, default=None, metavar="N",
+                   help="N 本並列に回す。数を省くか 0 ならコア数 (default: 環境変数 STRESS_JOBS、無ければ 1)")
     p.add_argument("--examples", type=int, default=3, metavar="K",
                    help="ラベルごとにターミナルに出す例の数（小さい順） (default: 3)")
 

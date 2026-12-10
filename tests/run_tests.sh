@@ -1476,11 +1476,49 @@ log_has cl_ref_tle_kind cl_ref_tle '^REF_TLE  guchoku exceeded 0.3s'
 check cl_main_re 1 st classify --seed 1 --prog main --main guchoku_re.cpp
 log_has cl_main_re_kind  cl_main_re '^RE  main: signal SIGABRT'
 log_has cl_main_re_repro cl_main_re 'st repro [0-9]+:[0-9]+:nim --main guchoku_re.cpp$'
-# 1 件目で落ちたら分類は無く、前のファイルも残さない
+# 一番小さい入力で落ちたら分類は無く、前のファイルも残さない
 check cl_first_fail 1 st classify --seed 1 --guchoku label_re.cpp -n 10
-log_has cl_first_fail_msg cl_first_fail 'まだ分類したケースはない'
+log_has cl_first_fail_msg cl_first_fail '分類したケースはない'
 [ ! -e .stress/classify ] && echo "ok   cl_first_fail_no_dir" || { echo "FAIL cl_first_fail_no_dir"; fail=1; }
 check cl_gen_fail 2 st classify --seed 1 --gen-file gen_bad.cpp
+# 失敗は「入力の長さ -> 文字列」の順で一番前（一番小さい入力）のもの。n >= 4 で落ちるので n = 4 の入力になる
+grep -A1 '^---- input ----$' "$build_dir/cl_ref_re.log" | tail -1 | grep -qx '4' \
+    && echo "ok   cl_ref_re_smallest" || { echo "FAIL cl_ref_re_smallest"; fail=1; }
+# -j: 並列でも -j 1 と同じファイル、同じ失敗、同じそこまでの分類になる
+cl_same_j() {  # cl_same_j <名前> <want exit> <st classify の引数...>
+    local name="$1" want="$2"; shift 2
+    check "${name}_j1" "$want" st classify "$@" -j 1
+    rm -rf "$build_dir/${name}_j1_files"; [ -d .stress/classify ] && cp -r .stress/classify "$build_dir/${name}_j1_files"
+    check "${name}_j4" "$want" st classify "$@" -j 4
+    log_has "${name}_j4_header" "${name}_j4" ' jobs=4$'
+    local a b
+    a="$(grep -E '^(case=|[A-Z_]+  )' "$build_dir/${name}_j1.log")"; b="$(grep -E '^(case=|[A-Z_]+  )' "$build_dir/${name}_j4.log")"
+    if [ "$a" = "$b" ] && { { [ ! -d "$build_dir/${name}_j1_files" ] && [ ! -d .stress/classify ]; } || diff -r "$build_dir/${name}_j1_files" .stress/classify >/dev/null; }; then
+        echo "ok   ${name}_same"; else echo "FAIL ${name}_same"; diff <(echo "$a") <(echo "$b") | head -5; fail=1; fi
+    rm -rf "$build_dir/${name}_j1_files"
+}
+cl_same_j cl_j_raw     0 --seed 1
+cl_same_j cl_j_label   0 --seed 2 --label label.cpp -n 500
+cl_same_j cl_j_main    0 --seed 3 --prog main -n 500
+cl_same_j cl_j_ref_re  1 --seed 1 --guchoku guchoku_re.cpp
+cl_same_j cl_j_main_re 1 --seed 4 --prog main --main guchoku_re.cpp
+cl_same_j cl_j_label_fail 2 --seed 1 --label nonzero -n 100
+cl_same_j cl_j_gen_fail 2 --seed 1 --gen-file gen_bad.cpp
+cl_same_j cl_j_tle     1 --seed 1 --guchoku guchoku_tle.cpp --ref-tl 0.3 -n 200
+check cl_j_dedup 0 st classify --gen-file gen_one.cpp --seed 1 -n 300 -j 4
+log_has cl_j_dedup_5 cl_j_dedup '^5 distinct inputs \(295 duplicates skipped\)'
+check cl_j_leftover1 0 st classify --seed 1 --guchoku guchoku_leftover.cpp -n 50 -j 1
+check cl_j_leftover 0 st classify --seed 1 --guchoku guchoku_leftover.cpp -n 50 -j 3
+log_has cl_j_leftover_msg cl_j_leftover 'guchoku が [0-9]+ ケース中 [0-9]+ ケースで入力を読み残しています'
+[ "$(grep -A1 読み残し "$build_dir/cl_j_leftover.log")" = "$(grep -A1 読み残し "$build_dir/cl_j_leftover1.log")" ] \
+    && echo "ok   cl_j_leftover_same_example" || { echo "FAIL cl_j_leftover_same_example"; fail=1; }
+# 既定は STRESS_JOBS（st run と同じ）。-j が優先
+check cl_env_jobs 0 env STRESS_JOBS=3 python3 "$root/stress.py" classify --seed 1 -n 50
+log_has cl_env_jobs_header cl_env_jobs ' jobs=3$'
+check cl_env_jobs_override 0 env STRESS_JOBS=3 python3 "$root/stress.py" classify --seed 1 -n 50 -j 1
+log_lacks cl_env_jobs_override_header cl_env_jobs_override 'jobs='
+check cl_env_jobs_bad 2 env STRESS_JOBS=x python3 "$root/stress.py" classify --seed 1 -n 50
+check cl_j_neg 2 st classify -j -1
 # 入力の読み残しの警告
 check cl_leftover 0 st classify --seed 1 --guchoku guchoku_leftover.cpp -n 50
 log_has cl_leftover_msg cl_leftover 'guchoku が [0-9]+ ケース中 [0-9]+ ケースで入力を読み残しています'

@@ -173,6 +173,7 @@ main、愚直解、gen、checker、interactor は次の条件で動かす。
 - メモリは制限しないので、大きいケースを愚直解と一緒に何本も回すとメモリが足りなくなることがある。
 - Ctrl+C を押すと、走っている子プロセスを全部止めてから抜ける。縮小中の Ctrl+C の動きは直列のときと同じ。
 - `st repro`、`st make`、`st bench` は並列にしない（`st bench` は時間を測るのが目的なので 1 本ずつ）。
+- `st classify` も `-j` を使える。書き方と既定値（`STRESS_JOBS`）は同じ（[st classify の並列実行](classify.md#並列実行)）。
 
 ### -j の本数の選び方
 
@@ -314,7 +315,7 @@ st bench [NAME ...] [-n N] [--seed S] [--cap C] [--tl SEC] [--main SRC]
 st classify [NAME ...] [-n N] [--seed S] [--max-cap C] [--prog guchoku|main] [--label raw|nonzero|sign|PROG]
 ```
 
-小さい入力をたくさん作り、愚直解（`--prog main` なら main）の出力で分けて `.stress/classify/<ラベル>.txt` に書き出す。ゲーム問題などで、小さい入力ごとの答えを並べて規則を探すためのもの。ターミナルにはラベルごとの件数と、小さい順に数件の例を出す。同じ入力は 1 回だけ数える。cap は `st run` と同じく 1 から増え、`--max-cap`（既定 5）で止まる。
+小さい入力をたくさん作り、愚直解（`--prog main` なら main）の出力で分けて `.stress/classify/<ラベル>.txt` に書き出す。ゲーム問題などで、小さい入力ごとの答えを並べて規則を探すためのもの。ターミナルにはラベルごとの件数と、小さい順に数件の例を出す。同じ入力は 1 回だけ数える。`-j` で並列に回せる（結果は `-j 1` と同じ）。cap は `st run` と同じく 1 から増え、`--max-cap`（既定 5）で止まる。
 
 分け方、ファイルの形、自作のラベルのプログラムの書き方、失敗したときの動きは [st classify](classify.md) にまとめた。
 

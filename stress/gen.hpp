@@ -20,6 +20,7 @@
 //   gen/big.hpp     big / big_range、digits::*
 //   gen/number.hpp  prime / highly_composite
 //   gen/interval.hpp interval / intervals
+//   gen/point.hpp   points
 //   gen/string.hpp  str / mutate / strs / grid / brackets
 //   gen/output.hpp  out / out_lines / raw
 
@@ -30,6 +31,7 @@
 #include "gen/interval.hpp"
 #include "gen/number.hpp"
 #include "gen/output.hpp"
+#include "gen/point.hpp"
 #include "gen/string.hpp"
 
 namespace stress {
@@ -38,6 +40,7 @@ class Gen : public Core,
             public ArrayOps<Gen>,
             public GraphOps<Gen>,
             public IntervalOps<Gen>,
+            public PointOps<Gen>,
             public BigOps<Gen>,
             public NumberOps<Gen>,
             public StringOps<Gen>,
@@ -58,6 +61,10 @@ using stress::GraphShape;
 using stress::Interval;
 using stress::IntervalShape;
 using stress::Intervals;
+using stress::Point;
+using stress::PointOrder;
+using stress::PointShape;
+using stress::Points;
 using stress::Reach;
 using stress::SeqShape;
 using stress::Range;

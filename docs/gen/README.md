@@ -1,6 +1,6 @@
 # gen.cpp
 
-`stress/gen.hpp` を include してジェネレーターを書く。中身は `stress/gen/` 以下の `core.hpp`（乱数）、`array.hpp`、`interval.hpp`（区間）、`graph.hpp`（木とグラフ）、`string.hpp`（文字列と括弧列）、`big.hpp`（巨大整数）、`number.hpp`（素数と高度合成数）、`output.hpp` に分かれているが、gen.cpp からは `stress/gen.hpp` だけ include すればいい。
+`stress/gen.hpp` を include してジェネレーターを書く。中身は `stress/gen/` 以下の `core.hpp`（乱数）、`array.hpp`、`interval.hpp`（区間）、`point.hpp`（点群）、`graph.hpp`（木とグラフ）、`string.hpp`（文字列と括弧列）、`big.hpp`（巨大整数）、`number.hpp`（素数と高度合成数）、`output.hpp` に分かれているが、gen.cpp からは `stress/gen.hpp` だけ include すればいい。
 
 ```cpp
 #include "stress/gen.hpp"
@@ -34,11 +34,12 @@ STRESS_BIG(max) {                  // 最大ケース。st では -g で選ん�
 | [乱数と値の指定](basics.md) | `i(lo, hi)` `uniform(lo, hi)` `size(lo, hi)` `real(lo, hi)` `decimal(lo, hi, d, {...})` `coin(p)` `choice(v)` `shuffle(v)`、`Range{lo, hi}` とラムダ、cap の増え方、`g.one_indexed`、`./gen` の実行のしかた |
 | [配列](array.md) | `vec(n, lo, hi)` `seq(n, lo, hi, {...})` `sorted(n, lo, hi, {...})` `distinct(n, lo, hi)` `perm(n)` `partition(sum, k, min_value = 0)` |
 | [区間](interval.md) | `interval(lo, hi, {...})` `intervals(k, lo, hi, {...})` |
+| [点群](point.md) | `points(n, lo, hi, {...})` `points(n, Range{xlo, xhi}, Range{ylo, yhi}, {...})` |
 | [木と根付き木](tree.md) | `tree(n, {...})` `parents(n, {...})` |
 | [グラフ（無向・有向・DAG・二部）](graph.md) | `graph(n, m, {...})` `digraph(n, m, {...})` `dag(n, m, {...})` `bipartite(n1, n2, m, {...})` `bipartite(n, m, {...})`、辺に文字を付ける方法 |
 | [文字列](string.md) | `str(n, "ab", {...})` `mutate(s, k, alphabet)` `strs(k, total, "ab", {...})` `grid(h, w, ".#")` |
 | [括弧列](brackets.md) | `brackets(n, {...})` |
 | [巨大整数と素数](number.md) | `big(len, {...})` `big_range("1", "1e100", {...})`（文字列で返す）、`prime(lo, hi)` `highly_composite(hi)` `highly_composite(lo, hi)` |
-| [出力とタグ](output.md) | `out(...)` `out(edges)` `out(intervals)` `out_lines(v)` `raw(s)`、`tag("name")`（失敗時に表示される） |
+| [出力とタグ](output.md) | `out(...)` `out(edges)` `out(intervals)` `out(points)` `out_lines(v)` `raw(s)`、`tag("name")`（失敗時に表示される） |
 
 前のクエリの答えで復号する問題（オンラインクエリ）の書き方は[目的から探す](../recipes.md#前の答えで復号するクエリを作りたい)にある。

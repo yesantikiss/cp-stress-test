@@ -1507,6 +1507,348 @@ static void test_big_conversion() {  // 範囲の書き方と進数の変換
     }
 }
 
+// ---------- 点群 ----------
+
+static __int128 cross3(Point a, Point b, Point c) {
+    return (__int128)(b.x - a.x) * (c.y - a.y) - (__int128)(b.y - a.y) * (c.x - a.x);
+}
+static bool points_in_box(const Points& ps, Range xr, Range yr) {
+    for (auto& p : ps)
+        if (p.x < xr.lo || p.x > xr.hi || p.y < yr.lo || p.y > yr.hi) return false;
+    return true;
+}
+static bool points_distinct(Points ps) {
+    std::sort(ps.begin(), ps.end());
+    return std::adjacent_find(ps.begin(), ps.end()) == ps.end();
+}
+// 相異なり 3 点共線なし。各点から見た向きを約分して、同じ向きが 2 つないか見る。O(n^2 log n)
+static bool no_three_collinear(const Points& ps) {
+    if (!points_distinct(ps)) return false;
+    for (auto& p : ps) {
+        std::vector<std::pair<ll, ll>> d;
+        for (auto& q : ps) {
+            if (q == p) continue;
+            ll dx = q.x - p.x, dy = q.y - p.y, g = std::gcd(dx < 0 ? -dx : dx, dy < 0 ? -dy : dy);
+            dx /= g, dy /= g;
+            if (dx < 0 || (dx == 0 && dy < 0)) dx = -dx, dy = -dy;
+            d.push_back({dx, dy});
+        }
+        std::sort(d.begin(), d.end());
+        if (std::adjacent_find(d.begin(), d.end()) != d.end()) return false;
+    }
+    return true;
+}
+static bool all_collinear(const Points& ps) {
+    for (std::size_t k = 1; k < ps.size(); ++k)
+        if (ps[k] != ps[0]) {
+            for (auto& q : ps)
+                if (cross3(ps[0], ps[k], q) != 0) return false;
+            return true;
+        }
+    return true;  // 全部同じ点
+}
+// 凸包（反時計回り）。collinear なら辺の上の点も残す（全点共線でない前提）。
+static Points hull_of(Points ps, bool collinear) {
+    std::sort(ps.begin(), ps.end());
+    ps.erase(std::unique(ps.begin(), ps.end()), ps.end());
+    if (ps.size() <= 2) return ps;
+    Points h;
+    auto bad = [&](Point a, Point b, Point c) { return collinear ? cross3(a, b, c) < 0 : cross3(a, b, c) <= 0; };
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::size_t start = h.size();
+        for (auto& p : ps) {
+            while (h.size() >= start + 2 && bad(h[h.size() - 2], h.back(), p)) h.pop_back();
+            h.push_back(p);
+        }
+        h.pop_back();
+        std::reverse(ps.begin(), ps.end());
+    }
+    return h;
+}
+// 全点が凸包の頂点（狭義の凸位置）
+static bool strictly_convex_position(const Points& ps) {
+    if (ps.size() <= 2) return points_distinct(ps);
+    return points_distinct(ps) && hull_of(ps, false).size() == ps.size();
+}
+static int edge_half(ll x, ll y) { return (y > 0 || (y == 0 && x > 0)) ? 0 : 1; }
+// この順に一周すると、反時計回りに 1 回だけ回る凸多角形になるか。allow_straight なら 180 度（辺の上の点）を許す。
+static bool ccw_cycle(const Points& ps, bool allow_straight) {
+    const std::size_t n = ps.size();
+    if (n < 3) return points_distinct(ps);
+    int wraps = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        Point a = ps[k], b = ps[(k + 1) % n], c = ps[(k + 2) % n];
+        ll ex = b.x - a.x, ey = b.y - a.y, fx = c.x - b.x, fy = c.y - b.y;
+        if ((ex == 0 && ey == 0) || (fx == 0 && fy == 0)) return false;
+        __int128 cr = (__int128)ex * fy - (__int128)ey * fx;
+        if (cr < 0) return false;
+        if (cr == 0 && !(allow_straight && (__int128)ex * fx + (__int128)ey * fy > 0)) return false;
+        // 偏角 [0, 2pi) で次の辺が前の辺より小さくなったら 1 周した
+        int he = edge_half(ex, ey), hf = edge_half(fx, fy);
+        if (hf < he || (hf == he && cr < 0)) ++wraps;
+    }
+    return wraps == 1;
+}
+static bool has_straight(const Points& ps) {  // 一周の順で、連続する 3 点が一直線
+    for (std::size_t k = 0; k < ps.size(); ++k)
+        if (cross3(ps[k], ps[(k + 1) % ps.size()], ps[(k + 2) % ps.size()]) == 0) return true;
+    return false;
+}
+static ll distinct_count(std::vector<ll> v) {
+    std::sort(v.begin(), v.end());
+    return std::unique(v.begin(), v.end()) - v.begin();
+}
+static bool points_have_shape(const Points& ps, std::string_view name, bool on_edge = false) {
+    const ll n = ps.size();
+    if (name == "general") return no_three_collinear(ps);
+    if (name == "convex") {
+        if (!on_edge) return strictly_convex_position(ps);
+        if (!points_distinct(ps)) return false;
+        if (n <= 3) return strictly_convex_position(ps);
+        // 全点が凸包の周上にあり、頂点でない点が 1 個以上ある
+        return hull_of(ps, true).size() == ps.size() && hull_of(ps, false).size() < ps.size();
+    }
+    if (name == "line") return all_collinear(ps);
+    if (name == "same") {
+        for (auto& p : ps)
+            if (p != ps[0]) return false;
+        return true;
+    }
+    if (name == "grid") {
+        // 縦横の格子に乗るので、出てくる x の種類 * y の種類は高々 4n
+        std::vector<ll> xs, ys;
+        for (auto& p : ps) xs.push_back(p.x), ys.push_back(p.y);
+        return distinct_count(xs) * distinct_count(ys) <= 4 * std::max<ll>(n, 1);
+    }
+    return name == "random" || name == "cluster";
+}
+
+static const std::vector<std::pair<PointShape, const char*>> all_point_shapes = {
+    {PointShape::random, "random"}, {PointShape::general, "general"}, {PointShape::convex, "convex"},
+    {PointShape::line, "line"},     {PointShape::cluster, "cluster"}, {PointShape::grid, "grid"},
+    {PointShape::same, "same"},
+};
+
+static void test_points_shapes() {
+    const std::vector<std::pair<Range, Range>> boxes = {
+        {{0, 10}, {0, 10}},
+        {{-5, 5}, {-5, 5}},
+        {{0, 100}, {-3, 3}},
+        {{0, 1000000000}, {0, 1000000000}},
+        {{-1000000000000000000LL, 1000000000000000000LL}, {-1000000000000000000LL, 1000000000000000000LL}},
+    };
+    for (auto [shape, name] : all_point_shapes)
+        for (auto [xr, yr] : boxes)
+            for (ll n : {0, 1, 2, 3, 4, 5, 8})
+                for (bool distinct : {false, true}) {
+                    if (shape == PointShape::same && distinct && n >= 2) continue;
+                    for (int seed = 0; seed < 20; ++seed) {
+                        Gen g(seed * 131 + n);
+                        auto ps = g.points(n, xr, yr, {.shape = shape, .distinct = distinct});
+                        CHECK_OR((ll)ps.size() == n, continue);
+                        CHECK(points_in_box(ps, xr, yr));
+                        CHECK(points_have_shape(ps, name));
+                        if (distinct || shape == PointShape::general || shape == PointShape::convex)
+                            CHECK(points_distinct(ps));
+                        CHECK(g.tags().empty());  // 形を指定したらタグは付かない
+                    }
+                }
+    // 共通の範囲の版と同じ
+    {
+        Gen a(5), b(5);
+        CHECK(a.points(10, -3, 7) == b.points(10, Range{-3, 7}, Range{-3, 7}));
+    }
+    // random は範囲が狭いと重複や共線が出る（相異なるを指定しなければ）
+    {
+        Gen g(1);
+        int dup = 0;
+        for (int t = 0; t < 50; ++t) dup += !points_distinct(g.points(10, 0, 3, {.shape = PointShape::random}));
+        CHECK(dup > 0);
+    }
+    // line は軸に平行と斜めの両方が出る
+    {
+        Gen g(2);
+        int axis = 0, slant = 0;
+        for (int t = 0; t < 200; ++t) {
+            auto ps = g.points(5, 0, 1000, {.shape = PointShape::line, .distinct = true});
+            (ps[0].x == ps[1].x || ps[0].y == ps[1].y) ? ++axis : ++slant;
+        }
+        CHECK(axis > 0);
+        CHECK(slant > 0);
+    }
+    // cluster は固まる: 広い範囲で、点の広がり（x の最大 - 最小）が範囲の半分より狭いことがよくある
+    // （固まりが 1 か所に重なったときなど）。少なくとも同じ点が出ることがある
+    {
+        Gen g(3);
+        int dup = 0;
+        for (int t = 0; t < 100; ++t) dup += !points_distinct(g.points(30, 0, 100, {.shape = PointShape::cluster}));
+        CHECK(dup > 0);
+    }
+}
+
+static void test_points_order() {
+    // 判定の道具そのものの確認
+    {
+        const Points sq{{Point{0, 0}, Point{2, 0}, Point{2, 2}, Point{0, 2}}};
+        Points rev = sq;
+        std::reverse(rev.begin(), rev.end());
+        CHECK(ccw_cycle(sq, false));
+        CHECK(!ccw_cycle(rev, false));
+        const Points star{{Point{0, 0}, Point{2, 0}, Point{4, 0}, Point{1, 3}, Point{3, 3}}};
+        CHECK(!ccw_cycle(Points{{star[0], star[2], star[4], star[1], star[3]}}, false));  // 2 周する星形
+        const Points edge{{Point{0, 0}, Point{1, 0}, Point{2, 0}, Point{2, 2}, Point{0, 2}}};
+        CHECK(!ccw_cycle(edge, false));
+        CHECK(ccw_cycle(edge, true));
+        CHECK(has_straight(edge));
+        CHECK(!strictly_convex_position(Points{{sq[0], sq[1], sq[2], sq[3], Point{1, 1}}}));
+        CHECK(!points_have_shape(Points{{sq[0], sq[1], sq[2], sq[3], Point{1, 1}}}, "convex", true));
+        CHECK(points_have_shape(edge, "convex", true));
+        CHECK(!points_have_shape(edge, "convex"));
+        CHECK(!no_three_collinear(Points{{Point{0, 0}, Point{3, 1}, Point{6, 2}}}));
+        CHECK(no_three_collinear(Points{{Point{0, 0}, Point{3, 1}, Point{6, 3}}}));
+        CHECK(!all_collinear(Points{{Point{0, 0}, Point{0, 0}, Point{3, 1}, Point{6, 3}}}));
+    }
+    for (int seed = 0; seed < 200; ++seed) {
+        Gen g(seed);
+        const ll n = g.i(0, 30);
+        const ll hi = g.coin() ? 1000000000 : 60;
+        auto [shape, name] = all_point_shapes[seed % all_point_shapes.size()];
+        auto ps = g.points(n, 0, hi, {.shape = shape, .order = PointOrder::sorted});
+        CHECK(std::is_sorted(ps.begin(), ps.end()));
+        CHECK(points_have_shape(ps, name));
+    }
+    // ccw / cw は凸包を一周する順（始点はランダム）
+    std::set<Point> starts;
+    for (int seed = 0; seed < 300; ++seed) {
+        Gen g(seed);
+        const ll n = g.i(0, 25);
+        const ll hi = g.coin() ? 1000000000 : 100;
+        const bool cw = g.coin();
+        auto ps = g.points(n, 0, hi, {.shape = PointShape::convex, .order = cw ? PointOrder::cw : PointOrder::ccw});
+        CHECK_OR((ll)ps.size() == n, continue);
+        CHECK(points_in_box(ps, {0, hi}, {0, hi}));
+        if (cw) std::reverse(ps.begin(), ps.end());
+        CHECK(ccw_cycle(ps, false));
+        if (n == 6 && hi == 100) starts.insert(*std::min_element(ps.begin(), ps.end()) == ps[0] ? Point{0, 0} : ps[0]);
+    }
+    CHECK(starts.size() >= 2);  // 始点が一番左下とは限らない
+    // on_edge: 凸包の辺の上の点も混ぜる。ccw なら辺の上の点も一周の順に並ぶ
+    for (int seed = 0; seed < 300; ++seed) {
+        Gen g(seed);
+        const ll n = g.i(3, 30);
+        const ll hi = g.coin() ? 1000000000 : 100;
+        auto ps = g.points(n, 0, hi, {.shape = PointShape::convex, .order = PointOrder::ccw, .on_edge = true});
+        CHECK_OR((ll)ps.size() == n, continue);
+        CHECK(points_in_box(ps, {0, hi}, {0, hi}));
+        CHECK(ccw_cycle(ps, true));
+        CHECK(points_distinct(ps));
+        if (n >= 4) CHECK(has_straight(ps));
+        auto sh = g.points(n, 0, hi, {.shape = PointShape::convex, .on_edge = true});
+        CHECK(points_have_shape(sh, "convex", true));
+    }
+}
+
+static void test_points_mixed() {
+    std::set<std::string> seen;
+    for (int seed = 0; seed < 600; ++seed) {
+        Gen g(seed);
+        const ll n = g.i(0, 20);
+        const ll hi = g.choice(std::vector<ll>{3, 30, 1000000000});
+        const bool distinct = g.coin();
+        Gen t(seed + 100000);
+        auto ps = t.points(n, -hi, hi, {.distinct = distinct});
+        auto name = shape_tag(t, "points");
+        CHECK(t.tags().size() == 1);
+        CHECK_OR((ll)ps.size() == n, continue);
+        CHECK(points_in_box(ps, {-hi, hi}, {-hi, hi}));
+        CHECK(points_have_shape(ps, name));
+        if (distinct) {
+            CHECK(points_distinct(ps));
+            if (n >= 2) CHECK(name != "same");
+        }
+        seen.insert(name);
+    }
+    CHECK(seen.size() == 7);  // 全部の形が出る
+    // ccw / on_edge を付けると convex だけ
+    for (int seed = 0; seed < 50; ++seed) {
+        Gen t(seed);
+        auto ps = t.points(10, 0, 100, {.order = PointOrder::cw});
+        CHECK(shape_tag(t, "points") == "convex");
+        std::reverse(ps.begin(), ps.end());
+        CHECK(ccw_cycle(ps, false));
+        Gen u(seed);
+        auto qs = u.points(10, 0, 100, {.on_edge = true});
+        CHECK(shape_tag(u, "points") == "convex");
+        CHECK(points_have_shape(qs, "convex", true));
+    }
+    // 作れない形は飛ばす: 1 点しかない範囲では general / convex は選ばれない
+    for (int seed = 0; seed < 50; ++seed) {
+        Gen t(seed);
+        auto ps = t.points(5, 7, 7);
+        auto name = shape_tag(t, "points");
+        CHECK(name != "general" && name != "convex");
+        CHECK((ps == Points{{Point{7, 7}, Point{7, 7}, Point{7, 7}, Point{7, 7}, Point{7, 7}}}));
+    }
+    // [0, 1]^2 に相異なる 4 点なら、全部の点を使う
+    for (int seed = 0; seed < 50; ++seed) {
+        Gen t(seed);
+        auto ps = t.points(4, 0, 1, {.distinct = true, .order = PointOrder::sorted});
+        CHECK((ps == Points{{Point{0, 0}, Point{0, 1}, Point{1, 0}, Point{1, 1}}}));
+    }
+}
+
+static void test_points_capacity() {
+    // 範囲いっぱいまで（相異なる）
+    for (auto [shape, name] : all_point_shapes) {
+        if (shape == PointShape::same || shape == PointShape::general || shape == PointShape::convex) continue;
+        const ll n = shape == PointShape::line ? 11 : 121;
+        for (int seed = 0; seed < 10; ++seed) {
+            Gen g(seed);
+            auto ps = g.points(n, 0, 10, {.shape = shape, .distinct = true});
+            CHECK(points_distinct(ps));
+            CHECK(points_in_box(ps, {0, 10}, {0, 10}));
+            CHECK(points_have_shape(ps, name));
+        }
+    }
+    // 狭い範囲の convex（docs の目安の数）と general
+    for (auto [hi, n] : std::vector<std::pair<ll, ll>>{{1, 4}, {3, 8}, {10, 16}, {100, 76}, {1000, 350}})
+        for (int seed = 0; seed < 10; ++seed) {
+            Gen g(seed);
+            auto ps = g.points(n, 0, hi, {.shape = PointShape::convex, .order = PointOrder::ccw});
+            CHECK(ccw_cycle(ps, false));
+            CHECK(points_in_box(ps, {0, hi}, {0, hi}));
+        }
+    for (auto [hi, n] : std::vector<std::pair<ll, ll>>{{10, 15}, {100, 101}})
+        for (int seed = 0; seed < 10; ++seed) {
+            Gen g(seed);
+            auto ps = g.points(n, 0, hi, {.shape = PointShape::general});
+            CHECK(no_three_collinear(ps));
+            CHECK(points_in_box(ps, {0, hi}, {0, hi}));
+        }
+    // 大きいもの
+    Gen g(7);
+    const ll B = 1000000000;
+    auto cv = g.points(100000, -B, B, {.shape = PointShape::convex, .order = PointOrder::ccw});
+    CHECK(cv.size() == 100000);
+    CHECK(ccw_cycle(cv, false));
+    CHECK(points_in_box(cv, {-B, B}, {-B, B}));
+    auto ce = g.points(100000, -B, B, {.shape = PointShape::convex, .order = PointOrder::ccw, .on_edge = true});
+    CHECK(ccw_cycle(ce, true));
+    CHECK(points_in_box(ce, {-B, B}, {-B, B}));
+    auto ge = g.points(3000, 0, B, {.shape = PointShape::general});  // 放物線で作る
+    CHECK(no_three_collinear(ge));
+    CHECK(points_in_box(ge, {0, B}, {0, B}));
+    auto gr = g.points(1500, 0, B, {.shape = PointShape::general});  // 引き直しで作る
+    CHECK(no_three_collinear(gr));
+    const ll E = 1000000000000000000LL;
+    auto ex = g.points(1000, -E, E, {.shape = PointShape::convex, .order = PointOrder::ccw, .on_edge = true});
+    CHECK(ccw_cycle(ex, true));
+    CHECK(points_in_box(ex, {-E, E}, {-E, E}));
+    auto rd = g.points(200000, 0, 500, {.distinct = true});
+    CHECK(points_distinct(rd));
+    CHECK(points_in_box(rd, {0, 500}, {0, 500}));
+}
+
 // ---------- 出力とタグ ----------
 
 static void test_output() {
@@ -1534,6 +1876,13 @@ static void test_output() {
     p.out(iv);
     p.out(7, Interval{2, 4}, std::vector<ll>{9});
     CHECK(p.buffer() == "1 3\n-2 5\n7 2 4 9\n");
+    Gen q(0);
+    Points ps;
+    ps.push_back({1, -2});
+    ps.push_back({3, 4});
+    q.out(ps);
+    q.out(5, Point{6, 7});
+    CHECK(q.buffer() == "1 -2\n3 4\n5 6 7\n");
 }
 
 static void test_tags() {  // mixed で選ばれた形と、g.tag で付けたもの
@@ -1751,6 +2100,34 @@ static void test_gen_errors() {
     CHECK(dies([](Gen& g) { g.highly_composite(0); }));
     CHECK(dies([](Gen& g) { g.highly_composite(5, 3); }));
     CHECK(dies([](Gen& g) { g.highly_composite(13, 23); }));
+    // 点群
+    CHECK(dies([](Gen& g) { g.points(-1, 0, 10); }));
+    CHECK(dies([](Gen& g) { g.points(3, 10, 0); }));
+    CHECK(dies([](Gen& g) { g.points(3, Range{0, 10}, Range{5, 4}); }));
+    CHECK(dies([](Gen& g) { g.points(3, LLONG_MIN, LLONG_MAX); }));
+    CHECK(!dies([](Gen& g) { g.points(3, -2000000000000000000LL, 2000000000000000000LL); }));
+    CHECK(dies([](Gen& g) { g.points(3, 0, 10, {.shape = PointShape::random, .order = PointOrder::ccw}); }));
+    CHECK(dies([](Gen& g) { g.points(3, 0, 10, {.shape = PointShape::line, .order = PointOrder::cw}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 10, {.shape = PointShape::grid, .on_edge = true}); }));
+    CHECK(dies([](Gen& g) { g.points(2, 0, 10, {.shape = PointShape::same, .distinct = true}); }));
+    CHECK(!dies([](Gen& g) { g.points(1, 0, 10, {.shape = PointShape::same, .distinct = true}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.distinct = true}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.shape = PointShape::random, .distinct = true}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.shape = PointShape::grid, .distinct = true}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.shape = PointShape::cluster, .distinct = true}); }));
+    CHECK(dies([](Gen& g) { g.points(3, 0, 1, {.shape = PointShape::line, .distinct = true}); }));
+    CHECK(!dies([](Gen& g) { g.points(3, 0, 1, {.shape = PointShape::line}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.shape = PointShape::general}); }));  // 2x2 の格子には 4 点まで
+    CHECK(!dies([](Gen& g) { g.points(4, 0, 1, {.shape = PointShape::general}); }));
+    CHECK(dies([](Gen& g) { g.points(3, Range{0, 100}, Range{5, 5}, {.shape = PointShape::general}); }));
+    CHECK(dies([](Gen& g) { g.points(3, Range{0, 100}, Range{5, 5}, {.shape = PointShape::convex}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.shape = PointShape::convex}); }));
+    CHECK(!dies([](Gen& g) { g.points(4, 0, 1, {.shape = PointShape::convex}); }));
+    CHECK(dies([](Gen& g) { g.points(100, 0, 10, {.shape = PointShape::convex}); }));
+    CHECK(dies([](Gen& g) { g.points(5, 0, 1, {.shape = PointShape::convex, .on_edge = true}); }));  // 辺の上に格子点がない
+    CHECK(!dies([](Gen& g) { g.points(8, 0, 2, {.shape = PointShape::convex, .on_edge = true}); }));
+    CHECK(dies([](Gen& g) { g.points(3, Range{0, 100}, Range{5, 5}, {.order = PointOrder::ccw}); }));  // mixed でも convex が作れなければエラー
+    CHECK(dies([](Gen& g) { g.points(2, 3, 3, {.distinct = true}); }));
 }
 
 int main(int argc, char** argv) {
@@ -1792,6 +2169,10 @@ int main(int argc, char** argv) {
                                   {"intervals_shapes", test_intervals_shapes},
                                   {"intervals_mixed", test_intervals_mixed},
                                   {"interval_single", test_interval_single},
+                                  {"points_shapes", test_points_shapes},
+                                  {"points_order", test_points_order},
+                                  {"points_mixed", test_points_mixed},
+                                  {"points_capacity", test_points_capacity},
                                   {"big", test_big},
                                   {"big_conversion", test_big_conversion},
                                   {"prime", test_prime},

@@ -7,6 +7,7 @@
 | `g.out(a, b, ...)` | 引数を空白区切りで 1 行。`vector` は要素を空白区切りで展開する |
 | `g.out(es)` | 辺のリストを 1 本 1 行。重み付きなら `u v w`、なければ `u v` |
 | `g.out(iv)` | 区間のリスト（`Intervals`）を 1 個 1 行で `l r` |
+| `g.out(ps)` | 点のリスト（`Points`）を 1 個 1 行で `x y` |
 | `g.out_lines(v)` | 1 要素 1 行（グリッドや文字列のリスト向け） |
 | `g.raw(s)` | 改行なしでそのまま足す |
 
@@ -19,8 +20,8 @@ g.out_lines(grid);
 ```
 
 - `char` はそのまま 1 文字、`bool` は `1` / `0`、実数は値を表せる一番短い形（`std::to_chars`）で出る。
-- `Edges` と `Intervals` と `vector<string>` は他の値と並べて `out(...)` に入れられない（コンパイルエラーになる）。それぞれ `out(es)`、`out(iv)`、`out_lines(v)` で単独で出す。
-- 区間 1 個（`Interval`）は他の値と並べられ、`l r` の 2 つとして出る（`g.out(2, g.interval(1, n))` で `2 l r`）。
+- `Edges` と `Intervals` と `Points` と `vector<string>` は他の値と並べて `out(...)` に入れられない（コンパイルエラーになる）。それぞれ `out(es)`、`out(iv)`、`out(ps)`、`out_lines(v)` で単独で出す。
+- 区間 1 個（`Interval`）は他の値と並べられ、`l r` の 2 つとして出る（`g.out(2, g.interval(1, n))` で `2 l r`）。点 1 個（`Point`）も同じく `x y` の 2 つとして出る。
 - 出力はバッファにためて、ジェネレーターが終わったときにまとめて書き出す。
 
 ## タグ
@@ -45,6 +46,7 @@ mixed の形で選ばれたものは自動で付く。形を指定したとき�
 | `seq=形` | `seq` で mixed が選んだ形 |
 | `interval=形` `intervals=形` | `interval` / `intervals` で mixed が選んだ形 |
 | `brackets=形` | `brackets` で mixed が選んだ形 |
+| `points=形` | `points` で mixed が選んだ形 |
 
 | 関数 | 動き |
 | --- | --- |

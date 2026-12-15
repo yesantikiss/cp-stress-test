@@ -5,6 +5,7 @@
 #include "core.hpp"
 #include "graph.hpp"
 #include "interval.hpp"
+#include "point.hpp"
 
 namespace stress {
 
@@ -29,6 +30,10 @@ class Output {
     void out(const Intervals& iv) {
         for (const auto& x : iv) out(x.l, x.r);
     }
+    // 点のリストは 1 個 1 行（"x y"）。
+    void out(const Points& ps) {
+        for (const auto& p : ps) out(p.x, p.y);
+    }
     // 1 要素 1 行（グリッドや文字列のリスト向け）。
     template <class T>
     void out_lines(const std::vector<T>& v) {
@@ -45,11 +50,14 @@ class Output {
     template <class T>
     void write_item(const T& x, bool& first) {
         if constexpr (std::is_same_v<T, std::vector<std::string>> || std::is_same_v<T, Edges> ||
-                      std::is_same_v<T, Intervals>) {
-            static_assert(!sizeof(T), "use out(edges), out(intervals) or out_lines(vector<string>) on its own");
+                      std::is_same_v<T, Intervals> || std::is_same_v<T, Points>) {
+            static_assert(!sizeof(T), "use out(edges), out(intervals), out(points) or out_lines(vector<string>) on its own");
         } else if constexpr (std::is_same_v<T, Interval>) {  // "l r"
             write_item(x.l, first);
             write_item(x.r, first);
+        } else if constexpr (std::is_same_v<T, Point>) {  // "x y"
+            write_item(x.x, first);
+            write_item(x.y, first);
         } else if constexpr (is_vector<T>::value) {
             for (const auto& e : x) write_item(e, first);
         } else {
